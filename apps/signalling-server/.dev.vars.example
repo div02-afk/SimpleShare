@@ -1,0 +1,4 @@
+# Copy to .dev.vars. Create a TURN key in the Cloudflare dashboard under
+# Realtime > TURN Server.
+TURN_KEY_ID=
+TURN_KEY_API_TOKEN=

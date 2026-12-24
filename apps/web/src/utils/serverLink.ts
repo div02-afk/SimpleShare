@@ -1,4 +1,4 @@
-const productionServerAddress = "https://p2p-fileshare.onrender.com";
+const productionServerAddress = "https://simpleshare-signalling-server.divyam-7379.workers.dev";
 
 function getDevelopmentServerAddress(): string {
   const configuredAddress = import.meta.env.VITE_SIGNALING_SERVER_URL?.trim();

@@ -1,6 +1,6 @@
-import { io, type Socket } from "socket.io-client";
 import type { SignalingStatus } from "../../types/transfer";
 import serverAddress from "../serverLink";
+import { RoomSocket, type RoomSocketLike } from "./roomSocket";
 import type {
   ClientToServerEvents,
   JoinRoomPayload,
@@ -8,7 +8,7 @@ import type {
   SignalingClientLike,
 } from "./types";
 
-type SocketFactory = () => Socket<ServerToClientEvents, ClientToServerEvents>;
+type SocketFactory = () => RoomSocketLike;
 type FetchImplementation = typeof fetch;
 
 interface TimerApi {
@@ -31,7 +31,7 @@ export interface SignalingClientOptions {
 export class SignalingClient implements SignalingClientLike {
   private readonly socketFactory: SocketFactory;
 
-  private socket: Socket<ServerToClientEvents, ClientToServerEvents> | null = null;
+  private socket: RoomSocketLike | null = null;
 
   private readonly fetchImplementation: FetchImplementation;
 
@@ -55,16 +55,16 @@ export class SignalingClient implements SignalingClientLike {
 
   private latencyMs: number | null = null;
 
+  /** Send times of heartbeats still waiting for a reply, oldest first. */
+  private pendingHeartbeats: number[] = [];
+
   constructor(options: SignalingClientOptions = {}) {
-    this.socketFactory = options.socketFactory ?? (() => io(serverAddress));
+    this.socketFactory =
+      options.socketFactory ?? (() => new RoomSocket(serverAddress));
     this.fetchImplementation =
       options.fetchImplementation ?? globalThis.fetch.bind(globalThis);
-    this.timerApi = options.timerApi ?? {
-      clearInterval,
-      clearTimeout,
-      setInterval,
-      setTimeout,
-    };
+    // Browsers throw "Illegal invocation" if timers are called on any other object.
+    this.timerApi = options.timerApi ?? globalThis;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -159,7 +159,7 @@ export class SignalingClient implements SignalingClientLike {
   }
 
   joinRoom(payload: JoinRoomPayload): void {
-    this.emit("join-room", payload);
+    this.requireSocket().join(payload);
   }
 
   emit<K extends keyof ClientToServerEvents>(
@@ -217,7 +217,7 @@ export class SignalingClient implements SignalingClientLike {
     this.setSignalingStatus("disconnected");
   }
 
-  private requireSocket(): Socket<ServerToClientEvents, ClientToServerEvents> {
+  private requireSocket(): RoomSocketLike {
     if (!this.socket) {
       this.socket = this.socketFactory();
       this.bindSocketEvents(this.socket);
@@ -227,9 +227,7 @@ export class SignalingClient implements SignalingClientLike {
     return this.socket;
   }
 
-  private bindSocketEvents(
-    socket: Socket<ServerToClientEvents, ClientToServerEvents>
-  ): void {
+  private bindSocketEvents(socket: RoomSocketLike): void {
     socket.on("connect", () => {
       this.setSignalingStatus("connected");
       this.startHeartbeat();
@@ -241,8 +239,11 @@ export class SignalingClient implements SignalingClientLike {
       this.setSignalingStatus("disconnected");
     });
 
-    socket.on("ws-pong", (payload) => {
-      this.setLatency(Math.max(0, this.now() - payload.sentAt));
+    socket.on("pong", () => {
+      const sentAt = this.pendingHeartbeats.shift();
+      if (sentAt != null) {
+        this.setLatency(Math.max(0, this.now() - sentAt));
+      }
       this.setSignalingStatus("connected");
       this.scheduleHeartbeatTimeout();
     });
@@ -258,6 +259,8 @@ export class SignalingClient implements SignalingClientLike {
   }
 
   private stopHeartbeat(): void {
+    this.pendingHeartbeats = [];
+
     if (this.heartbeatInterval != null) {
       this.timerApi.clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
@@ -274,8 +277,8 @@ export class SignalingClient implements SignalingClientLike {
       return;
     }
 
-    const sentAt = this.now();
-    this.socket.emit("ws-ping", { sentAt });
+    this.pendingHeartbeats.push(this.now());
+    this.socket.ping();
   }
 
   private scheduleHeartbeatTimeout(): void {

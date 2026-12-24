@@ -8,6 +8,7 @@
     "build": "turbo run build",
     "build:web": "turbo run build --filter=simpleshare-web",
     "build:server": "turbo run build --filter=simpleshare-signalling-server",
+    "deploy:server": "pnpm --filter simpleshare-signalling-server run deploy",
     "dev": "turbo run dev",
     "dev:web": "turbo run dev --filter=simpleshare-web",
     "dev:server": "turbo run dev --filter=simpleshare-signalling-server",

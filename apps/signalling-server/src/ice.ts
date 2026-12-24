@@ -1,22 +1,16 @@
-import { config } from "dotenv";
+import type { Env } from "./env";
 
-config();
-
-const API_KEY = process.env.CLOUDFLARE_API_KEY;
-const TOKEN_ID = process.env.CLOUDFLARE_TOKEN_ID;
-
-export const getIceServers = async (): Promise<RTCIceServer[]> => {
-  if (!API_KEY || !TOKEN_ID) {
-    throw new Error(
-      "CLOUDFLARE_API_KEY and CLOUDFLARE_TOKEN_ID must be set in the environment variables."
-    );
+/** Requests short-lived STUN/TURN credentials from Cloudflare Realtime. */
+export async function getIceServers(env: Env): Promise<unknown[]> {
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) {
+    throw new Error("TURN_KEY_ID and TURN_KEY_API_TOKEN must be configured.");
   }
 
   const response = await fetch(
-    `https://rtc.live.cloudflare.com/v1/turn/keys/${TOKEN_ID}/credentials/generate-ice-servers`,
+    `https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`,
     {
       headers: {
-        Authorization: `Bearer ${API_KEY}`,
+        Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`,
         "Content-Type": "application/json",
       },
       method: "POST",
@@ -25,9 +19,11 @@ export const getIceServers = async (): Promise<RTCIceServer[]> => {
   );
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch ICE servers: ${response.statusText}`);
+    throw new Error(
+      `Failed to fetch ICE servers: ${response.status} ${response.statusText}`
+    );
   }
 
-  const data = (await response.json()) as { iceServers: RTCIceServer[] };
+  const data = await response.json<{ iceServers: unknown[] }>();
   return data.iceServers;
-};
+}

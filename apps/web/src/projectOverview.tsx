@@ -5,7 +5,7 @@ import GitHubLink from "./components/githublink";
 const sections = [
   {
     title: "1. Signaling",
-    text: "The backend server creates a short room code, uses Socket.IO to relay offers, answers, ICE candidates, metadata, and progress events between two browsers, and provides Cloudflare-backed STUN and TURN servers for WebRTC connectivity.",
+    text: "The backend server creates a short room code, uses WebSockets to relay offers, answers, ICE candidates, metadata, and progress events between two browsers, and provides Cloudflare-backed STUN and TURN servers for WebRTC connectivity.",
   },
   {
     title: "2. Sender setup",
@@ -21,7 +21,7 @@ const sections = [
   },
   {
     title: "5. Progress + finish",
-    text: "The receiver stores each chunk by index, reports progress back through Socket.IO, and once the completion marker arrives it rebuilds the Blob and triggers the download locally.",
+    text: "The receiver stores each chunk by index, reports progress back through the signaling WebSocket, and once the completion marker arrives it rebuilds the Blob and triggers the download locally.",
   },
   {
     title: "6. Core idea",
@@ -40,7 +40,7 @@ export default function ProjectOverview() {
             </Link>
             <h1 className="mt-4 text-4xl">How the project works</h1>
             <p className="mt-4 max-w-3xl text-base text-gray-300">
-              SimpleShare uses Socket.IO for signaling, WebRTC for the actual
+              SimpleShare uses WebSockets for signaling, WebRTC for the actual
               file transfer, and Cloudflare-provided STUN and TURN servers to
               help peers establish the best available connection. The server
               coordinates the connection, but the file itself moves directly

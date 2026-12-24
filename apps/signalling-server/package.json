@@ -2,31 +2,25 @@
   "name": "simpleshare-signalling-server",
   "version": "1.0.0",
   "description": "",
+  "private": true,
   "type": "module",
-  "main": "./dist/index.js",
   "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "node": ">=22.19.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "dev": "tsx watch src/index.ts",
-    "start": "node dist/src/index.js",
-    "test": "node --import tsx --test index.test.ts",
-    "typecheck": "tsc --noEmit"
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "vitest run",
+    "typecheck": "tsc"
   },
   "author": "",
   "license": "ISC",
-  "dependencies": {
-    "@types/cors": "^2.8.19",
-    "cors": "^2.8.6",
-    "dotenv": "^17.3.1",
-    "express": "^5.2.1",
-    "socket.io": "^4.8.3"
-  },
   "devDependencies": {
-    "@types/express": "^5.0.6",
-    "@types/node": "^25.5.0",
-    "tsx": "^4.21.0",
-    "typescript": "^5.9.3"
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.177.0"
   }
 }

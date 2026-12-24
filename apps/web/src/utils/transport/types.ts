@@ -33,14 +33,6 @@ export interface PeerLeftPayload extends RoomPayload {
   role: TransportRole;
 }
 
-export interface WebSocketPingPayload {
-  sentAt: number;
-}
-
-export interface WebSocketPongPayload extends WebSocketPingPayload {
-  serverTime: number;
-}
-
 export interface PeerTransportStatePayload extends RoomPayload {
   role: TransportRole;
   state: PeerTransportState;
@@ -83,7 +75,6 @@ export interface ReceivedPayload {
 }
 
 export interface ClientToServerEvents {
-  "join-room": (payload: JoinRoomPayload) => void;
   offer: (payload: OfferPayload) => void;
   answer: (payload: AnswerPayload) => void;
   "ice-candidate": (payload: IceCandidatePayload) => void;
@@ -93,7 +84,6 @@ export interface ClientToServerEvents {
   "receiver-finalizing": (payload: RoomPayload) => void;
   "transfer-complete": (payload: RoomPayload) => void;
   received: (payload: ReceivedPayload) => void;
-  "ws-ping": (payload: WebSocketPingPayload) => void;
   "peer-transport-state": (payload: PeerTransportStatePayload) => void;
 }
 
@@ -110,7 +100,6 @@ export interface ServerToClientEvents {
   "room-ready": (payload: RoomPayload) => void;
   "join-rejected": (payload: JoinRejectedPayload) => void;
   "peer-left": (payload: PeerLeftPayload) => void;
-  "ws-pong": (payload: WebSocketPongPayload) => void;
   "peer-transport-state": (payload: PeerTransportStatePayload) => void;
   disconnect: () => void;
 }

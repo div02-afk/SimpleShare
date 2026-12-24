@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "simpleshare-signalling-server",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "SIGNALING_ROOM", "class_name": "SignalingRoom" }]
+  },
+  "exports": {
+    "SignalingRoom": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // Cloudflare Realtime TURN key. Local values go in .dev.vars; production
+  // values are Worker secrets.
+  "secrets": { "required": ["TURN_KEY_ID", "TURN_KEY_API_TOKEN"] },
+  // The web app's dev build looks for this server on port 3000 of whichever
+  // host served the page, so listen on all interfaces for testing over a LAN.
+  "dev": { "ip": "0.0.0.0", "port": 3000 }
+}

@@ -1,8 +1,6 @@
 import { motion, useAnimation } from "framer-motion";
-import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import GitHubLink from "./components/githublink";
-import serverAddress from "./utils/serverLink";
 
 const divStyle = "flex w-[150px] h-[110px] items-center justify-center rounded-3xl";
 const MotionLink = motion(Link);
@@ -10,10 +8,6 @@ const MotionLink = motion(Link);
 export default function Home() {
   const sendControls = useAnimation();
   const receiveControls = useAnimation();
-
-  useEffect(() => {
-    void fetch(serverAddress).catch(() => { });
-  }, []);
 
   return (
     <div className="relative flex h-screen w-screen select-none items-center justify-center overflow-hidden bg-black font-mono text-2xl font-medium text-white">

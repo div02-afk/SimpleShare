@@ -9,7 +9,7 @@ Welcome to the SimpleShare project! This project provides a secure and efficient
 - **End-to-End Encryption**: Ensures that files are encrypted during transfer, providing high security and privacy.
 - **No Server Storage**: Files are never stored on any server during the transfer, enhancing security and privacy.
 - **File Splitting**: Automatically splits large files into smaller parts to facilitate easier and more reliable transfers.
-- **WebSocket Server**: A server facilitates the initial signaling flow, serves the runtime `GET /ice-servers` WebRTC configuration, and exposes `GET /healthz` for platform health checks (including WebSocket/room metrics).
+- **WebSocket Server**: A Cloudflare Worker facilitates the initial signaling flow, with one Durable Object per room, serves the runtime `GET /ice-servers` WebRTC configuration, and exposes `GET /healthz` for uptime checks.
 
 
 ## Contributing
@@ -23,6 +23,19 @@ We welcome contributions to improve this project! Here are some ways you can con
 ## Development
 
 The frontend now fetches its WebRTC ICE configuration at runtime from the backend's Cloudflare-backed `GET /ice-servers` endpoint. The backend returns the raw `RTCIceServer[]` array, including both STUN and TURN entries with temporary TURN credentials.
+
+To run the signaling server locally, copy `apps/signalling-server/.dev.vars.example` to `.dev.vars`, fill in a Cloudflare TURN key, and run `pnpm dev:server`. It listens on port 3000, where the frontend's dev build (`pnpm dev:web`) looks for it.
+
+## Deployment
+
+The frontend deploys to Vercel. The signaling server deploys to Cloudflare Workers:
+
+```sh
+pnpm deploy:server --secrets-file .dev.vars  # first deploy, uploads the TURN key
+pnpm deploy:server                           # later deploys
+```
+
+Production builds of the frontend connect to the address in `apps/web/src/utils/serverLink.ts`.
 
 ## License
 

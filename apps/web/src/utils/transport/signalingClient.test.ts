@@ -10,7 +10,9 @@ function createMockSocket() {
 
   return {
     connected: false,
+    join: vi.fn(),
     emit: vi.fn(),
+    ping: vi.fn(),
     on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
       handlers.set(event, handler);
     }),
@@ -129,10 +131,38 @@ describe("SignalingClient", () => {
 
     expect(socketFactory).toHaveBeenCalledTimes(1);
     expect(socket.on).toHaveBeenCalledWith("room-ready", expect.any(Function));
-    expect(socket.emit).toHaveBeenCalledWith("join-room", {
+    expect(socket.join).toHaveBeenCalledWith({
       room: "room-123",
       role: "sender",
     });
+  });
+
+  it("keeps sending heartbeats with the browser's own timers", () => {
+    // Browsers reject timers called as methods of another object; jsdom doesn't.
+    const startInterval = globalThis.setInterval;
+    vi.stubGlobal("setInterval", function (this: unknown, ...args: never[]) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation");
+      }
+      return (startInterval as (...a: never[]) => unknown)(...args);
+    });
+
+    try {
+      const socket = createMockSocket();
+      const client = new SignalingClient({
+        socketFactory: () => socket as never,
+        fetchImplementation: vi.fn(),
+      });
+      client.joinRoom({ room: "room-123", role: "sender" });
+      socket.connected = true;
+      socket.trigger("connect");
+      vi.advanceTimersByTime(10_000);
+
+      expect(socket.ping).toHaveBeenCalledTimes(3);
+      client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("tracks websocket latency and degraded status through heartbeats", () => {
@@ -163,13 +193,10 @@ describe("SignalingClient", () => {
     socket.connected = true;
     socket.trigger("connect");
 
-    expect(socket.emit).toHaveBeenLastCalledWith("ws-ping", { sentAt: 1000 });
+    expect(socket.ping).toHaveBeenCalledTimes(1);
 
     now = 1120;
-    socket.trigger("ws-pong", {
-      sentAt: 1000,
-      serverTime: 1110,
-    });
+    socket.trigger("pong");
 
     expect(latencies[latencies.length - 1]).toBe(120);
 
