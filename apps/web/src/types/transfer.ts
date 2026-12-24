@@ -25,7 +25,6 @@ export type PeerStatus = "waiting" | "connected" | "degraded" | "disconnected";
 export type CompressionMode = "none" | "adaptive-deflate-v1";
 
 export interface TransferMetadata {
-  room: string;
   type: string;
   size: number;
   name: string;
@@ -48,31 +47,13 @@ export interface TransferState {
   writeMode: WriteMode | null;
   error: string | null;
   resolvedFileName: string | null;
-  reorderBufferSize: number;
-  highestContiguousWrittenIndex: number;
 }
 
 export interface TransferActions {
-  setConnected: (isConnected?: boolean) => void;
-  setSignalingStatus: (signalingStatus: SignalingStatus) => void;
-  setSignalingLatency: (signalingLatencyMs: number | null) => void;
-  setPeerStatus: (peerStatus: PeerStatus) => void;
-  setConnectionStage: (connectionStage: ConnectionStage) => void;
-  setMetadata: (metadata: TransferMetadata | null) => void;
-  setSizeReceived: (sizeReceived: number) => void;
-  setBytesWritten: (bytesWritten: number) => void;
-  setTransferStatus: (transferStatus: TransferStatus) => void;
-  setWriteMode: (writeMode: WriteMode | null) => void;
-  setTransferError: (error: string | null) => void;
-  setResolvedFileName: (resolvedFileName: string | null) => void;
-  setTransferSize: (transferSize: number) => void;
-  setReorderMetrics: (
-    reorderBufferSize: number,
-    highestContiguousWrittenIndex: number
-  ) => void;
-  markReceiveStarted: () => void;
-  updateTransfer: (payload: Partial<TransferState>) => void;
+  update: (state: Partial<TransferState>) => void;
+  /** Clears the current transfer but keeps the state of the connection. */
   resetTransfer: () => void;
+  resetAll: () => void;
 }
 
 export type TransferStore = TransferState & TransferActions;

@@ -9,6 +9,7 @@ const RESPONSE_HEADERS = {
 };
 
 const ROOM_PATH = /^\/rooms\/([a-z0-9]{4})$/;
+const PEER_ID = /^[a-z0-9-]{16,64}$/;
 
 export default {
   async fetch(request, env): Promise<Response> {
@@ -16,7 +17,7 @@ export default {
 
     const room = ROOM_PATH.exec(url.pathname)?.[1];
     if (room) {
-      return connectToRoom(request, env, room, url.searchParams.get("role"));
+      return connectToRoom(request, env, room, url);
     }
 
     if (request.method !== "GET") {
@@ -56,17 +57,22 @@ function connectToRoom(
   request: Request,
   env: Env,
   room: string,
-  role: string | null
+  url: URL
 ): Promise<Response> | Response {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
     return new Response("Expected a WebSocket upgrade", { status: 426 });
   }
 
+  const role = url.searchParams.get("role");
   if (role !== "sender" && role !== "receiver") {
     return new Response("role must be sender or receiver", { status: 400 });
   }
 
-  const url = new URL(request.url);
+  const peerId = url.searchParams.get("peer");
+  if (peerId !== null && !PEER_ID.test(peerId)) {
+    return new Response("peer is not a valid ID", { status: 400 });
+  }
+
   url.searchParams.set("room", room);
   return env.SIGNALING_ROOM.getByName(room).fetch(new Request(url, request));
 }

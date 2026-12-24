@@ -1,10 +1,9 @@
 import type {
-  ConnectionStage,
   CompressionMode,
   PeerStatus,
   SignalingStatus,
   TransferMetadata,
-  TransferStatus,
+  TransferState,
   TransportRole,
   WriteMode,
 } from "../../types/transfer";
@@ -14,128 +13,103 @@ export type JoinRejectedReason =
   | "sender-not-found"
   | "duplicate-role"
   | "room-full";
-export type PeerTransportState = Exclude<PeerStatus, "waiting">;
+
+// Signaling: how two browsers find each other. Nothing about the files being
+// transferred goes through the server.
 
 export interface JoinRoomPayload {
   room: string;
   role: TransportRole;
 }
 
-export interface RoomPayload {
+export interface RoomReadyPayload {
   room: string;
+  peerId: string;
 }
 
-export interface JoinRejectedPayload extends RoomPayload {
+export interface JoinRejectedPayload {
+  room: string;
   reason: JoinRejectedReason;
 }
 
-export interface PeerLeftPayload extends RoomPayload {
-  role: TransportRole;
-}
-
-export interface PeerTransportStatePayload extends RoomPayload {
-  role: TransportRole;
-  state: PeerTransportState;
-}
-
-export interface OfferPayload {
+export interface PeerLeftPayload {
   room: string;
+  role: TransportRole;
+  /** The peer's connection to the server broke, so it may well be back. */
+  isLost: boolean;
+}
+
+/** Tells apart successive attempts to connect the same two peers. */
+interface MeshPayload {
+  meshId: number;
+  connectionId: number;
+}
+
+export interface OfferPayload extends MeshPayload {
   offer: RTCSessionDescriptionInit;
-  connectionId: number;
 }
 
-export interface AnswerPayload {
-  room: string;
+export interface AnswerPayload extends MeshPayload {
   answer: RTCSessionDescriptionInit;
-  connectionId: number;
 }
 
-export interface IceCandidatePayload {
-  room: string;
+export interface IceCandidatePayload extends MeshPayload {
   candidate: RTCIceCandidateInit;
-  sender: TransportRole;
-  connectionId: number;
-}
-
-export interface ReceiverReadyPayload {
-  room: string;
-  writeMode: WriteMode;
-  compressionMode?: CompressionMode;
-}
-
-export interface ReceiverErrorPayload {
-  room: string;
-  error: string;
-}
-
-export interface ReceivedPayload {
-  room: string;
-  logicalBytesReceived: number;
-  wireBytesReceived: number;
 }
 
 export interface ClientToServerEvents {
   offer: (payload: OfferPayload) => void;
   answer: (payload: AnswerPayload) => void;
   "ice-candidate": (payload: IceCandidatePayload) => void;
-  metadata: (payload: TransferMetadata) => void;
-  "receiver-ready": (payload: ReceiverReadyPayload) => void;
-  "receiver-error": (payload: ReceiverErrorPayload) => void;
-  "receiver-finalizing": (payload: RoomPayload) => void;
-  "transfer-complete": (payload: RoomPayload) => void;
-  received: (payload: ReceivedPayload) => void;
-  "peer-transport-state": (payload: PeerTransportStatePayload) => void;
 }
 
-export interface ServerToClientEvents {
-  offer: (payload: OfferPayload) => void;
-  answer: (payload: AnswerPayload) => void;
-  "ice-candidate": (payload: IceCandidatePayload) => void;
-  metadata: (payload: TransferMetadata) => void;
-  "receiver-ready": (payload: ReceiverReadyPayload) => void;
-  "receiver-error": (payload: ReceiverErrorPayload) => void;
-  "receiver-finalizing": (payload: RoomPayload) => void;
-  "transfer-complete": (payload: RoomPayload) => void;
-  received: (payload: ReceivedPayload) => void;
-  "room-ready": (payload: RoomPayload) => void;
+export interface ServerToClientEvents extends ClientToServerEvents {
+  "room-ready": (payload: RoomReadyPayload) => void;
   "join-rejected": (payload: JoinRejectedPayload) => void;
   "peer-left": (payload: PeerLeftPayload) => void;
-  "peer-transport-state": (payload: PeerTransportStatePayload) => void;
-  disconnect: () => void;
 }
 
-export interface TransferStoreAdapter {
-  setConnected: (isConnected?: boolean) => void;
-  setSignalingStatus: (signalingStatus: SignalingStatus) => void;
-  setSignalingLatency: (signalingLatencyMs: number | null) => void;
-  setPeerStatus: (peerStatus: PeerStatus) => void;
-  setConnectionStage: (connectionStage: ConnectionStage) => void;
-  setMetadata: (metadata: TransferMetadata | null) => void;
-  setSizeReceived: (sizeReceived: number) => void;
-  setBytesWritten: (bytesWritten: number) => void;
-  setTransferStatus: (transferStatus: TransferStatus) => void;
-  setWriteMode: (writeMode: WriteMode | null) => void;
-  setTransferError: (error: string | null) => void;
-  setResolvedFileName: (resolvedFileName: string | null) => void;
-  setTransferSize: (transferSize: number) => void;
-  setReorderMetrics: (
-    reorderBufferSize: number,
-    highestContiguousWrittenIndex: number
-  ) => void;
-  markReceiveStarted: () => void;
-  updateTransfer: (payload: Partial<{
-    bytesWritten: number;
-    error: string | null;
-    highestContiguousWrittenIndex: number;
-    metadata: TransferMetadata | null;
-    reorderBufferSize: number;
-    resolvedFileName: string | null;
-    sizeReceived: number;
-    transferSize: number;
-    transferStatus: TransferStatus;
-    writeMode: WriteMode | null;
-  }>) => void;
-  resetTransfer: () => void;
+export interface SignalingClientLike {
+  fetchRoomId(): Promise<string>;
+  fetchIceServers(): Promise<RTCIceServer[]>;
+  joinRoom(payload: JoinRoomPayload): void;
+  /** Leaves the room and joins it again after a delay. */
+  rejoinRoom(delayMs: number): void;
+  emit<K extends keyof ClientToServerEvents>(
+    event: K,
+    ...args: Parameters<ClientToServerEvents[K]>
+  ): void;
+  on<K extends keyof ServerToClientEvents>(
+    event: K,
+    handler: ServerToClientEvents[K]
+  ): void;
+  onStatusChange(handler: (status: SignalingStatus) => void): void;
+  onLatencyChange(handler: (latencyMs: number | null) => void): void;
+  dispose(): void;
+}
+
+// Transfer protocol: what the peers say to each other over data channels.
+// Every message names its transfer, so nothing from one file can be mistaken
+// for part of another.
+
+export type TransferMessage =
+  | { type: "file-offer"; transferId: number; metadata: TransferMetadata }
+  | {
+      type: "file-accept";
+      transferId: number;
+      writeMode: WriteMode;
+      compressionMode: CompressionMode;
+    }
+  | { type: "chunk-ack"; transferId: number; index: number }
+  | { type: "file-complete"; transferId: number }
+  | { type: "file-cancel"; transferId: number; reason: string };
+
+export interface DataFrame {
+  transferId: number;
+  index: number;
+  encoding: ChunkEncoding;
+  originalByteLength: number;
+  payload: Uint8Array;
 }
 
 export interface PeerMeshConfig {
@@ -144,49 +118,24 @@ export interface PeerMeshConfig {
   dataChannelsPerConnection: number;
   dataChannelHighWaterMark: number;
   dataChannelLowWaterMark: number;
-  totalBufferedHighWaterMark: number;
-  totalBufferedLowWaterMark: number;
 }
 
-export interface RuntimeRtcConfiguration extends RTCConfiguration {
-  sdpSemantics?: string;
-}
-
-export interface PeerMeshDependencies {
-  onIceCandidate: (
-    candidate: RTCIceCandidateInit,
-    connectionId: number,
-    sender: TransportRole
-  ) => void;
-  onAllConnected: () => void;
-  onTransportStateChange?: (state: PeerStatus) => void;
-  onDataChannelMessage?: (
-    data: Blob | string | ArrayBuffer | ArrayBufferView,
-    connectionId: number
-  ) => void;
-  peerConnectionFactory?: (config: RTCConfiguration) => RTCPeerConnection;
-}
-
-export interface SignalingClientLike {
-  fetchRoomId(): Promise<string>;
-  fetchIceServers(): Promise<RTCIceServer[]>;
-  joinRoom(payload: JoinRoomPayload): void;
-  emit<K extends keyof ClientToServerEvents>(
-    event: K,
-    ...args: Parameters<ClientToServerEvents[K]>
-  ): void;
-  on<K extends keyof ServerToClientEvents>(
-    event: K,
-    handler: ServerToClientEvents[K]
-  ): () => void;
-  onSignalingStatusChange(handler: (status: SignalingStatus) => void): () => void;
-  onLatencyChange(handler: (latencyMs: number | null) => void): () => void;
-  isConnected(): boolean;
-  dispose(): void;
+export interface PeerMeshHandlers {
+  onIceCandidate(candidate: RTCIceCandidateInit, connectionId: number): void;
+  onStatusChange(status: PeerStatus): void;
+  onData(data: string | ArrayBuffer, channel: RTCDataChannel): void;
+  /**
+   * Whatever was sent on these channels may not have arrived. They can still
+   * recover, so it may also arrive later.
+   */
+  onChannelsLost(channels: RTCDataChannel[]): void;
+  /** `pickChannel` may return a channel again. */
+  onWritable(): void;
 }
 
 export interface PeerMeshLike {
   readonly connectionCount: number;
+  readonly status: PeerStatus;
   createOffer(connectionId: number): Promise<RTCSessionDescriptionInit>;
   acceptOffer(
     connectionId: number,
@@ -200,38 +149,61 @@ export interface PeerMeshLike {
     connectionId: number,
     candidate: RTCIceCandidateInit
   ): Promise<void>;
-  sendFrame(frame: ArrayBuffer, accountedWireBytes?: number): Promise<void>;
-  waitForGlobalDrain(): Promise<void>;
-  noteBytesAcknowledged(bytesAcknowledged: number): void;
-  dispose(error?: Error): void;
+  /** The next channel with room for a chunk, or null if there is none. */
+  pickChannel(): RTCDataChannel | null;
+  /** A channel for control messages, which stay in order while it lasts. */
+  getControlChannel(): RTCDataChannel | null;
+  dispose(): void;
 }
 
-export interface TransportConfig {
-  chunkSize: number;
-  peerConnectionCount: number;
-  dataChannelsPerConnection: number;
-  dataChannelHighWaterMark: number;
-  dataChannelLowWaterMark: number;
-  totalBufferedHighWaterMark: number;
-  totalBufferedLowWaterMark: number;
-  receiverReadyTimeoutMs: number;
+export type PeerGoneReason = "left" | "lost" | "unreachable";
+
+export interface PeerLinkHandlers {
+  onStateChange(
+    state: Partial<
+      Pick<
+        TransferState,
+        | "isConnected"
+        | "signalingStatus"
+        | "signalingLatencyMs"
+        | "peerStatus"
+        | "connectionStage"
+      >
+    >
+  ): void;
+  /** Messages can be exchanged, for the first time or again. */
+  onOpen(): void;
+  onMessage(message: TransferMessage): void;
+  onFrame(frame: DataFrame, reply: (message: TransferMessage) => void): void;
+  onChannelsLost(channels: RTCDataChannel[]): void;
+  onWritable(): void;
+  onPeerGone(reason: PeerGoneReason): void;
+  onJoinRejected(reason: JoinRejectedReason): void;
 }
 
-export interface DataFrameMessage {
-  type: "data";
-  index: number;
-  encoding: ChunkEncoding;
-  wireByteLength: number;
-  originalByteLength: number;
-  data: Uint8Array;
+export interface PeerLinkLike {
+  readonly isOpen: boolean;
+  /** Opens a new room as the sender and returns its code. */
+  openRoom(): Promise<string>;
+  /** Joins an existing room as the receiver. */
+  joinRoom(room: string): Promise<void>;
+  pickChannel(): RTCDataChannel | null;
+  /** Sends a control message if the link is open, and drops it otherwise. */
+  send(message: TransferMessage): void;
+  dispose(): void;
 }
 
-export interface CompleteFrameMessage {
-  type: "complete";
-  totalChunks: number;
-}
+export type CreatePeerLink = (
+  role: TransportRole,
+  handlers: PeerLinkHandlers
+) => PeerLinkLike;
 
-export type TransferFrameMessage = DataFrameMessage | CompleteFrameMessage;
+export interface TransferStoreAdapter {
+  update(state: Partial<TransferState>): void;
+  resetTransfer(): void;
+  /** Resets the store and ignores everything the session does afterwards. */
+  detach(): void;
+}
 
 export interface TransferWriter {
   readonly writeMode: WriteMode;

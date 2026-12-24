@@ -20,8 +20,8 @@ function get(path: string, init?: RequestInit): Promise<Response> {
   return worker.fetch(`https://signalling.test${path}`, init as never);
 }
 
-async function join(room: string, role: string) {
-  const response = await get(`/rooms/${room}?role=${role}`, {
+async function join(room: string, role: string, peerId = crypto.randomUUID()) {
+  const response = await get(`/rooms/${room}?role=${role}&peer=${peerId}`, {
     headers: { Upgrade: "websocket" },
   });
   const socket = response.webSocket;
@@ -37,6 +37,7 @@ async function join(room: string, role: string) {
   openSockets.push(socket);
 
   return {
+    peerId,
     socket,
     received,
     emit(event: string, payload: unknown) {
@@ -67,9 +68,55 @@ describe("rooms", () => {
     expect(sender.received).toEqual([]);
 
     const receiver = await join(room, "receiver");
-    const ready = [{ event: "room-ready", payload: { room } }];
-    expect(await sender.waitFor(1)).toEqual(ready);
-    expect(await receiver.waitFor(1)).toEqual(ready);
+    expect(await sender.waitFor(1)).toEqual([
+      { event: "room-ready", payload: { room, peerId: receiver.peerId } },
+    ]);
+    expect(await receiver.waitFor(1)).toEqual([
+      { event: "room-ready", payload: { room, peerId: sender.peerId } },
+    ]);
+  });
+
+  it("lets a client take over from its own dead connection", async () => {
+    const room = createRoom();
+    const sender = await join(room, "sender");
+    const receiver = await join(room, "receiver");
+    await sender.waitFor(1);
+    await receiver.waitFor(1);
+
+    const returning = await join(room, "sender", sender.peerId);
+    await returning.waitFor(1);
+
+    // The receiver is told who is there, not that anyone left.
+    expect((await receiver.waitFor(2))[1]).toEqual({
+      event: "room-ready",
+      payload: { room, peerId: sender.peerId },
+    });
+    returning.emit("offer", { connectionId: 0 });
+    expect((await receiver.waitFor(3))[2]).toMatchObject({ event: "offer" });
+  });
+
+  it("says whether a peer closed its connection or lost it", async () => {
+    const room = createRoom();
+    const sender = await join(room, "sender");
+    const receiver = await join(room, "receiver");
+    await sender.waitFor(1);
+
+    receiver.socket.close(4000, "Reconnecting");
+    expect((await sender.waitFor(2))[1]).toEqual({
+      event: "peer-left",
+      payload: { room, role: "receiver", isLost: true },
+    });
+  });
+
+  it("still admits clients that do not identify themselves", async () => {
+    const room = createRoom();
+    const response = await get(`/rooms/${room}?role=sender`, {
+      headers: { Upgrade: "websocket" },
+    });
+
+    expect(response.status).toBe(101);
+    response.webSocket?.accept();
+    response.webSocket?.close();
   });
 
   it("rejects a receiver when there is no sender", async () => {
@@ -144,7 +191,7 @@ describe("rooms", () => {
     receiver.socket.close();
     expect((await sender.waitFor(2))[1]).toEqual({
       event: "peer-left",
-      payload: { room, role: "receiver" },
+      payload: { room, role: "receiver", isLost: false },
     });
 
     await join(room, "receiver");
@@ -168,7 +215,7 @@ describe("rooms", () => {
     receiver.socket.close();
     expect((await sender.waitFor(2))[1]).toEqual({
       event: "peer-left",
-      payload: { room, role: "receiver" },
+      payload: { room, role: "receiver", isLost: false },
     });
   });
 
@@ -198,8 +245,8 @@ describe("rooms", () => {
 
     const replacement = await join(room, "receiver");
     expect((await sender.waitFor(3)).slice(1)).toEqual([
-      { event: "peer-left", payload: { room, role: "receiver" } },
-      { event: "room-ready", payload: { room } },
+      { event: "peer-left", payload: { room, role: "receiver", isLost: true } },
+      { event: "room-ready", payload: { room, peerId: replacement.peerId } },
     ]);
     expect(await replacement.waitFor(1)).toMatchObject([
       { event: "room-ready" },
@@ -212,6 +259,9 @@ describe("rooms", () => {
     expect((await get("/rooms/abcd?role=sender")).status).toBe(426);
     expect((await get("/rooms/abcd?role=admin", upgrade)).status).toBe(400);
     expect((await get("/rooms/toolong?role=sender", upgrade)).status).toBe(404);
+    expect(
+      (await get("/rooms/abcd?role=sender&peer=short", upgrade)).status
+    ).toBe(400);
   });
 });
 

@@ -15,64 +15,12 @@ const createTransferState = (): TransferState => ({
   writeMode: null,
   error: null,
   resolvedFileName: null,
-  reorderBufferSize: 0,
-  highestContiguousWrittenIndex: -1,
 });
 
 export const useTransferStore = create<TransferStore>((set) => ({
   ...createTransferState(),
-  setConnected: (isConnected = true) => {
-    set({ isConnected });
-  },
-  setSignalingStatus: (signalingStatus) => {
-    set({ signalingStatus });
-  },
-  setSignalingLatency: (signalingLatencyMs) => {
-    set({ signalingLatencyMs });
-  },
-  setPeerStatus: (peerStatus) => {
-    set({ peerStatus });
-  },
-  setConnectionStage: (connectionStage) => {
-    set({ connectionStage });
-  },
-  setMetadata: (metadata) => {
-    set({ metadata });
-  },
-  setSizeReceived: (sizeReceived) => {
-    set({ sizeReceived });
-  },
-  setBytesWritten: (bytesWritten) => {
-    set({ bytesWritten });
-  },
-  setTransferStatus: (transferStatus) => {
-    set({ transferStatus });
-  },
-  setWriteMode: (writeMode) => {
-    set({ writeMode });
-  },
-  setTransferError: (error) => {
-    set({ error });
-  },
-  setResolvedFileName: (resolvedFileName) => {
-    set({ resolvedFileName });
-  },
-  setTransferSize: (transferSize) => {
-    set({ transferSize });
-  },
-  setReorderMetrics: (reorderBufferSize, highestContiguousWrittenIndex) => {
-    set({ reorderBufferSize, highestContiguousWrittenIndex });
-  },
-  markReceiveStarted: () => {
-    set((state) => ({
-      transferStatus:
-        state.writeMode === "blob-fallback"
-          ? "fallback-buffering"
-          : "streaming-direct-write",
-    }));
-  },
-  updateTransfer: (payload) => {
-    set(payload);
+  update: (state) => {
+    set(state);
   },
   resetTransfer: () => {
     set((state) => ({
@@ -83,6 +31,9 @@ export const useTransferStore = create<TransferStore>((set) => ({
       peerStatus: state.peerStatus,
       connectionStage: state.connectionStage,
     }));
+  },
+  resetAll: () => {
+    set(createTransferState());
   },
 }));
 

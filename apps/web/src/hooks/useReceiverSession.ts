@@ -7,8 +7,8 @@ export function useReceiverSession() {
   const [session, setSession] = useState<ReceiverSession | null>(null);
 
   const connect = useCallback(async (roomId: string) => {
-    const nextSession = new ReceiverSession(createTransferStoreAdapter());
     sessionRef.current?.dispose();
+    const nextSession = new ReceiverSession(createTransferStoreAdapter());
     sessionRef.current = nextSession;
     setSession(nextSession);
     await nextSession.connect(roomId);

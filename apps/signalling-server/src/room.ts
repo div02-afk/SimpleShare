@@ -5,17 +5,24 @@ type TransportRole = "sender" | "receiver";
 type JoinRejectedReason = "sender-not-found" | "duplicate-role";
 
 interface Participant {
+  /** Chosen by the client, and kept when it reconnects. */
+  peerId: string;
   room: string;
   role: TransportRole;
   joinedAt: number;
   hasLeft: boolean;
 }
 
+/** Close codes a browser sends when a page is closed or leaves the room. */
+const DELIBERATE_CLOSE_CODES: ReadonlySet<number> = new Set([1000, 1001, 1005]);
+
 /** Events a participant may send. Each is forwarded unchanged to the other peer. */
 const RELAYED_EVENTS: ReadonlySet<unknown> = new Set([
   "offer",
   "answer",
   "ice-candidate",
+  // Everything below now travels between the peers directly. These are only
+  // relayed for tabs that were opened before that change.
   "metadata",
   "receiver-ready",
   "receiver-error",
@@ -48,14 +55,16 @@ export class SignalingRoom extends DurableObject<Env> {
     );
   }
 
-  /** Expects the `room` and `role` parameters to be validated by the Worker. */
+  /** Expects the query parameters to be validated by the Worker. */
   override async fetch(request: Request): Promise<Response> {
     const { searchParams } = new URL(request.url);
     const room = searchParams.get("room") as string;
     const role = searchParams.get("role") as TransportRole;
+    const peerId = searchParams.get("peer") ?? crypto.randomUUID();
     const { 0: client, 1: server } = new WebSocketPair();
 
     this.releaseStaleParticipants();
+    this.replacePreviousConnection(role, peerId);
     const rejection = this.getJoinRejection(role);
     this.ctx.acceptWebSocket(server);
 
@@ -67,6 +76,7 @@ export class SignalingRoom extends DurableObject<Env> {
     }
 
     server.serializeAttachment({
+      peerId,
       room,
       role,
       joinedAt: Date.now(),
@@ -75,8 +85,11 @@ export class SignalingRoom extends DurableObject<Env> {
 
     const peer = this.findParticipant(otherRole(role));
     if (peer) {
-      send(peer, "room-ready", { room });
-      send(server, "room-ready", { room });
+      send(peer, "room-ready", { room, peerId });
+      send(server, "room-ready", {
+        room,
+        peerId: getParticipant(peer)?.peerId,
+      });
     }
 
     return new Response(null, { status: 101, webSocket: client });
@@ -96,13 +109,13 @@ export class SignalingRoom extends DurableObject<Env> {
     }
   }
 
-  override webSocketClose(socket: WebSocket): void {
-    this.release(socket);
+  override webSocketClose(socket: WebSocket, code: number): void {
+    this.release(socket, !DELIBERATE_CLOSE_CODES.has(code));
     socket.close();
   }
 
   override webSocketError(socket: WebSocket): void {
-    this.release(socket);
+    this.release(socket, true);
   }
 
   private getJoinRejection(role: TransportRole): JoinRejectedReason | null {
@@ -123,6 +136,18 @@ export class SignalingRoom extends DurableObject<Env> {
       );
   }
 
+  /**
+   * A client that lost its connection can be back before the old socket is
+   * noticed to be dead. Hand its slot over instead of rejecting it.
+   */
+  private replacePreviousConnection(role: TransportRole, peerId: string): void {
+    const previous = this.findParticipant(role);
+    if (previous && getParticipant(previous)?.peerId === peerId) {
+      markAsLeft(previous);
+      previous.close(1000, "Replaced by a newer connection");
+    }
+  }
+
   /** Frees the slots of peers that vanished without closing their socket. */
   private releaseStaleParticipants(): void {
     for (const socket of this.ctx.getWebSockets()) {
@@ -135,27 +160,26 @@ export class SignalingRoom extends DurableObject<Env> {
         this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ??
         participant.joinedAt;
       if (Date.now() - lastSeenAt > STALE_AFTER_MS) {
-        this.release(socket);
+        this.release(socket, true);
         socket.close(1001, "Heartbeat timed out");
       }
     }
   }
 
-  private release(socket: WebSocket): void {
-    const participant = getParticipant(socket);
+  /**
+   * @param isLost whether the connection broke, rather than being closed. The
+   * peers may still be connected to each other, and the client may come back.
+   */
+  private release(socket: WebSocket, isLost: boolean): void {
+    const participant = markAsLeft(socket);
     if (!participant) {
       return;
     }
 
     const { room, role } = participant;
-    socket.serializeAttachment({
-      ...participant,
-      hasLeft: true,
-    } satisfies Participant);
-
     const peer = this.findParticipant(otherRole(role));
     if (peer) {
-      send(peer, "peer-left", { room, role });
+      send(peer, "peer-left", { room, role, isLost });
     }
   }
 }
@@ -163,6 +187,18 @@ export class SignalingRoom extends DurableObject<Env> {
 function getParticipant(socket: WebSocket): Participant | null {
   const participant = socket.deserializeAttachment() as Participant | null;
   return participant && !participant.hasLeft ? participant : null;
+}
+
+function markAsLeft(socket: WebSocket): Participant | null {
+  const participant = getParticipant(socket);
+  if (participant) {
+    socket.serializeAttachment({
+      ...participant,
+      hasLeft: true,
+    } satisfies Participant);
+  }
+
+  return participant;
 }
 
 function otherRole(role: TransportRole): TransportRole {

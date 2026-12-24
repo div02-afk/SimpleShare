@@ -1,127 +1,175 @@
 import { describe, expect, it, vi } from "vitest";
 import PeerMesh from "./peerMesh";
 
-const rtcConfiguration = {
-  iceServers: [{ urls: ["stun:stun.cloudflare.com:3478"] }],
-  sdpSemantics: "unified-plan",
-} satisfies RTCConfiguration & { sdpSemantics?: string };
+const HIGH_WATER_MARK = 1024;
 
-function createMockDataChannel() {
-  return {
-    readyState: "open",
-    bufferedAmount: 0,
-    bufferedAmountLowThreshold: 0,
-    binaryType: "arraybuffer",
-    send: vi.fn(),
-    close: vi.fn(),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    onopen: null,
-    onclose: null,
-    onmessage: null,
-  } as unknown as RTCDataChannel;
+class FakeChannel {
+  readyState = "connecting";
+
+  bufferedAmount = 0;
+
+  onopen: (() => void) | null = null;
+
+  onclose: (() => void) | null = null;
+
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+
+  onbufferedamountlow: (() => void) | null = null;
+
+  open() {
+    this.readyState = "open";
+    this.onopen?.();
+  }
+
+  close() {
+    this.readyState = "closed";
+    this.onclose?.();
+  }
 }
 
-function createMockPeerConnection(channel: RTCDataChannel) {
-  return {
-    createDataChannel: vi.fn(() => channel),
-    createOffer: vi.fn(),
-    createAnswer: vi.fn(),
-    setLocalDescription: vi.fn(),
-    setRemoteDescription: vi.fn(),
-    addIceCandidate: vi.fn(),
-    close: vi.fn(),
-    onicecandidate: null,
-    oniceconnectionstatechange: null,
-    ondatachannel: null,
-    iceConnectionState: "new",
-    signalingState: "stable",
-  } as unknown as RTCPeerConnection;
+class FakePeerConnection {
+  iceConnectionState = "new";
+
+  channels: FakeChannel[] = [];
+
+  oniceconnectionstatechange: (() => void) | null = null;
+
+  close = vi.fn();
+
+  createDataChannel() {
+    const channel = new FakeChannel();
+    this.channels.push(channel);
+    return channel;
+  }
+
+  setState(state: string) {
+    this.iceConnectionState = state;
+    this.oniceconnectionstatechange?.();
+  }
+
+  connect() {
+    this.setState("connected");
+    this.channels.forEach((channel) => channel.open());
+  }
+}
+
+function setup({ connections = 2, channels = 2 } = {}) {
+  const peerConnections: FakePeerConnection[] = [];
+  const handlers = {
+    onIceCandidate: vi.fn(),
+    onStatusChange: vi.fn(),
+    onData: vi.fn(),
+    onChannelsLost: vi.fn(),
+    onWritable: vi.fn(),
+  };
+  const mesh = new PeerMesh(
+    {
+      role: "sender",
+      peerConnectionCount: connections,
+      dataChannelsPerConnection: channels,
+      dataChannelHighWaterMark: HIGH_WATER_MARK,
+      dataChannelLowWaterMark: HIGH_WATER_MARK / 2,
+    },
+    handlers,
+    {},
+    () => {
+      const peerConnection = new FakePeerConnection();
+      peerConnections.push(peerConnection);
+      return peerConnection as unknown as RTCPeerConnection;
+    }
+  );
+
+  return { mesh, handlers, peerConnections };
 }
 
 describe("PeerMesh", () => {
-  it("uses frame byte length for global drain accounting", async () => {
-    const channel = createMockDataChannel();
-    const peerConnection = createMockPeerConnection(channel);
-    const mesh = new PeerMesh(
-      {
-        role: "sender",
-        peerConnectionCount: 1,
-        dataChannelsPerConnection: 1,
-        dataChannelHighWaterMark: 1024,
-        dataChannelLowWaterMark: 512,
-        totalBufferedHighWaterMark: 4,
-        totalBufferedLowWaterMark: 2,
-      },
-      {
-        onIceCandidate: vi.fn(),
-        onAllConnected: vi.fn(),
-        peerConnectionFactory: vi.fn(() => peerConnection),
-      },
-      rtcConfiguration
-    );
+  it("reports how much of it works", () => {
+    const { handlers, peerConnections } = setup();
+    const [first, second] = peerConnections;
 
-    await mesh.sendFrame(new ArrayBuffer(5));
+    first?.setState("connected");
+    expect(handlers.onStatusChange).not.toHaveBeenCalled();
 
-    let resolved = false;
-    const waitPromise = mesh.waitForGlobalDrain().then(() => {
-      resolved = true;
-    });
+    first?.connect();
+    second?.connect();
+    second?.setState("disconnected");
+    second?.setState("connected");
+    second?.setState("failed");
+    first?.channels.forEach((channel) => channel.close());
 
-    await Promise.resolve();
-    expect(resolved).toBe(false);
-
-    mesh.noteBytesAcknowledged(3);
-    await waitPromise;
-
-    expect(channel.send).toHaveBeenCalledTimes(1);
-    expect(resolved).toBe(true);
+    expect(handlers.onStatusChange.mock.calls.flat()).toEqual([
+      "connected",
+      "degraded",
+      "connected",
+      "degraded",
+      "disconnected",
+    ]);
   });
 
-  it("reports connected, degraded, and disconnected transport states", () => {
-    const firstChannel = createMockDataChannel();
-    const secondChannel = createMockDataChannel();
-    const firstConnection = createMockPeerConnection(firstChannel);
-    const secondConnection = createMockPeerConnection(secondChannel);
-    const states: string[] = [];
+  it("takes turns between all channels that have room", () => {
+    const { mesh, peerConnections } = setup();
+    expect(mesh.pickChannel()).toBeNull();
 
-    new PeerMesh(
-      {
-        role: "sender",
-        peerConnectionCount: 2,
-        dataChannelsPerConnection: 1,
-        dataChannelHighWaterMark: 1024,
-        dataChannelLowWaterMark: 512,
-        totalBufferedHighWaterMark: 4,
-        totalBufferedLowWaterMark: 2,
-      },
-      {
-        onIceCandidate: vi.fn(),
-        onAllConnected: vi.fn(),
-        onTransportStateChange: (state) => {
-          states.push(state);
-        },
-        peerConnectionFactory: vi
-          .fn()
-          .mockReturnValueOnce(firstConnection)
-          .mockReturnValueOnce(secondConnection),
-      },
-      rtcConfiguration
-    );
+    peerConnections.forEach((peerConnection) => peerConnection.connect());
+    const channels = peerConnections.flatMap((connection) => connection.channels);
+    const picked = Array.from({ length: 4 }, () => mesh.pickChannel());
+    expect(new Set(picked)).toEqual(new Set(channels));
 
-    (firstConnection as { iceConnectionState: RTCIceConnectionState }).iceConnectionState =
-      "connected";
-    firstConnection.oniceconnectionstatechange?.(new Event("iceconnectionstatechange"));
+    channels.forEach((channel) => {
+      channel.bufferedAmount = HIGH_WATER_MARK + 1;
+    });
+    expect(mesh.pickChannel()).toBeNull();
 
-    (secondConnection as { iceConnectionState: RTCIceConnectionState }).iceConnectionState =
-      "failed";
-    secondConnection.oniceconnectionstatechange?.(new Event("iceconnectionstatechange"));
+    channels[2]!.bufferedAmount = 0;
+    expect(mesh.pickChannel()).toBe(channels[2]);
+  });
 
-    firstChannel.onclose?.(new Event("close"));
-    (firstConnection as { iceConnectionState: RTCIceConnectionState }).iceConnectionState =
-      "disconnected";
-    firstConnection.oniceconnectionstatechange?.(new Event("iceconnectionstatechange"));
+  it("stops using a broken connection and names its channels", () => {
+    const { mesh, handlers, peerConnections } = setup();
+    const [first, second] = peerConnections;
+    peerConnections.forEach((peerConnection) => peerConnection.connect());
 
-    expect(states).toEqual(["connected", "degraded", "disconnected"]);
+    first?.setState("disconnected");
+    expect(handlers.onChannelsLost).toHaveBeenLastCalledWith(first?.channels);
+    expect(second?.channels).toContain(mesh.pickChannel());
+    expect(second?.channels).toContain(mesh.pickChannel());
+    expect(second?.channels).toContain(mesh.getControlChannel());
+    expect(first?.close).not.toHaveBeenCalled();
+
+    first?.setState("failed");
+    expect(first?.close).toHaveBeenCalled();
+
+    second?.channels[0]?.close();
+    expect(handlers.onChannelsLost).toHaveBeenLastCalledWith([
+      second?.channels[0],
+    ]);
+    expect(mesh.pickChannel()).toBe(second?.channels[1]);
+  });
+
+  it("says when there may be room again", () => {
+    const { handlers, peerConnections } = setup({ connections: 1, channels: 1 });
+    peerConnections[0]?.connect();
+    handlers.onWritable.mockClear();
+
+    peerConnections[0]?.channels[0]?.onbufferedamountlow?.();
+    expect(handlers.onWritable).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up all channels at once and goes silent when disposed", () => {
+    const { mesh, handlers, peerConnections } = setup();
+    peerConnections.forEach((peerConnection) => peerConnection.connect());
+    handlers.onStatusChange.mockClear();
+
+    mesh.dispose();
+    mesh.dispose();
+
+    expect(handlers.onChannelsLost).toHaveBeenCalledTimes(1);
+    expect(handlers.onChannelsLost.mock.calls[0]?.[0]).toHaveLength(4);
+    peerConnections.forEach((peerConnection) => {
+      expect(peerConnection.close).toHaveBeenCalledTimes(1);
+      peerConnection.channels.forEach((channel) => channel.close());
+    });
+    expect(handlers.onStatusChange).not.toHaveBeenCalled();
+    expect(handlers.onChannelsLost).toHaveBeenCalledTimes(1);
   });
 });

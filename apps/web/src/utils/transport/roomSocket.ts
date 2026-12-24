@@ -7,15 +7,18 @@ import type {
 const RETRY_BASE_DELAY_MS = 1000;
 const RETRY_MAX_DELAY_MS = 5000;
 
+/** Tells the server that this client intends to come back. */
+const RECONNECT_CLOSE_CODE = 4000;
+
 export interface RoomSocketEvents extends ServerToClientEvents {
   connect: () => void;
+  disconnect: () => void;
   pong: () => void;
 }
 
 type Handler = (payload?: unknown) => void;
 
 export interface RoomSocketLike {
-  readonly connected: boolean;
   join(payload: JoinRoomPayload): void;
   emit<K extends keyof ClientToServerEvents>(
     event: K,
@@ -26,38 +29,38 @@ export interface RoomSocketLike {
     event: K,
     handler: RoomSocketEvents[K]
   ): void;
-  off<K extends keyof RoomSocketEvents>(
-    event: K,
-    handler: RoomSocketEvents[K]
-  ): void;
+  reconnect(delayMs: number): void;
   disconnect(): void;
 }
 
 /**
- * WebSocket connection to a single signaling room.
+ * WebSocket connection to a single signaling room. It is kept up until
+ * `disconnect` is called, rejoining the room whenever the connection drops.
  *
- * Keeps retrying until the first connection succeeds, holding any events
- * emitted in the meantime. Once connected, losing the connection is final:
- * sessions treat it as a failed transfer and start over with a new socket.
+ * Events emitted in the meantime are dropped: by the time the connection is
+ * back, the peers have to negotiate again anyway.
  */
 export class RoomSocket implements RoomSocketLike {
   private readonly handlers = new Map<string, Set<Handler>>();
 
+  /** Lets the server recognize this client when it reconnects. */
+  private readonly peerId = createPeerId();
+
+  private url: string | null = null;
+
   private webSocket: WebSocket | null = null;
 
-  private retryTimeout: ReturnType<typeof setTimeout> | null = null;
+  private isConnected = false;
 
-  private outbox: string[] = [];
+  private failedAttempts = 0;
+
+  private retryTimeout: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly serverAddress: string,
     private readonly createWebSocket: (url: string) => WebSocket = (url) =>
       new WebSocket(url)
   ) {}
-
-  get connected(): boolean {
-    return this.webSocket?.readyState === WebSocket.OPEN;
-  }
 
   join({ room, role }: JoinRoomPayload): void {
     const url = new URL(
@@ -66,25 +69,20 @@ export class RoomSocket implements RoomSocketLike {
     );
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("role", role);
-    this.open(url.href);
+    url.searchParams.set("peer", this.peerId);
+    this.url = url.href;
+    this.open();
   }
 
   emit<K extends keyof ClientToServerEvents>(
     event: K,
     ...[payload]: Parameters<ClientToServerEvents[K]>
   ): void {
-    const message = JSON.stringify({ event, payload });
-    if (this.connected) {
-      this.webSocket?.send(message);
-    } else {
-      this.outbox.push(message);
-    }
+    this.send(JSON.stringify({ event, payload }));
   }
 
   ping(): void {
-    if (this.connected) {
-      this.webSocket?.send("ping");
-    }
+    this.send("ping");
   }
 
   on<K extends keyof RoomSocketEvents>(
@@ -96,28 +94,22 @@ export class RoomSocket implements RoomSocketLike {
     this.handlers.set(event, handlers);
   }
 
-  off<K extends keyof RoomSocketEvents>(
-    event: K,
-    handler: RoomSocketEvents[K]
-  ): void {
-    this.handlers.get(event)?.delete(handler as Handler);
+  reconnect(delayMs: number): void {
+    this.closeWebSocket(RECONNECT_CLOSE_CODE);
+    this.openAfter(delayMs);
   }
 
   disconnect(): void {
-    if (this.retryTimeout != null) {
-      clearTimeout(this.retryTimeout);
-      this.retryTimeout = null;
-    }
-
-    const webSocket = this.webSocket;
-    this.webSocket = null;
-    this.outbox = [];
-    webSocket?.close();
+    this.closeWebSocket();
+    this.url = null;
   }
 
-  private open(url: string, attempt = 1): void {
-    const webSocket = this.createWebSocket(url);
-    let wasConnected = false;
+  private open(): void {
+    if (this.url === null) {
+      return;
+    }
+
+    const webSocket = this.createWebSocket(this.url);
     this.webSocket = webSocket;
 
     webSocket.onopen = () => {
@@ -125,8 +117,8 @@ export class RoomSocket implements RoomSocketLike {
         return;
       }
 
-      wasConnected = true;
-      this.outbox.splice(0).forEach((message) => webSocket.send(message));
+      this.isConnected = true;
+      this.failedAttempts = 0;
       this.dispatch("connect");
     };
 
@@ -152,15 +144,40 @@ export class RoomSocket implements RoomSocketLike {
         return;
       }
 
-      if (wasConnected) {
-        this.dispatch("disconnect");
-        return;
-      }
-
-      this.retryTimeout = setTimeout(() => {
-        this.open(url, attempt + 1);
-      }, Math.min(RETRY_BASE_DELAY_MS * attempt, RETRY_MAX_DELAY_MS));
+      this.closeWebSocket();
+      this.failedAttempts += 1;
+      this.openAfter(
+        Math.min(RETRY_BASE_DELAY_MS * this.failedAttempts, RETRY_MAX_DELAY_MS)
+      );
     };
+  }
+
+  private openAfter(delayMs: number): void {
+    this.retryTimeout = setTimeout(() => {
+      this.retryTimeout = null;
+      this.open();
+    }, delayMs);
+  }
+
+  private closeWebSocket(code?: number): void {
+    if (this.retryTimeout !== null) {
+      clearTimeout(this.retryTimeout);
+      this.retryTimeout = null;
+    }
+
+    const { webSocket, isConnected } = this;
+    this.webSocket = null;
+    this.isConnected = false;
+    webSocket?.close(code);
+    if (isConnected) {
+      this.dispatch("disconnect");
+    }
+  }
+
+  private send(message: string): void {
+    if (this.isConnected) {
+      this.webSocket?.send(message);
+    }
   }
 
   private dispatch(event: string, payload?: unknown): void {
@@ -168,6 +185,13 @@ export class RoomSocket implements RoomSocketLike {
       handler(payload);
     });
   }
+}
+
+/** Like `crypto.randomUUID`, which only exists on pages served over HTTPS. */
+function createPeerId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
 }
 
 export default RoomSocket;

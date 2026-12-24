@@ -27,7 +27,10 @@ const getReceiverMessage = (
   error: string | null
 ) => {
   if (transferStatus === "awaiting-save") {
-    return "File metadata received. Choose where to save before transfer starts.";
+    return (
+      error ||
+      "File metadata received. Choose where to save before transfer starts."
+    );
   }
 
   if (transferStatus === "streaming-direct-write") {
@@ -117,50 +120,23 @@ export default function Receive() {
   const { session, connect } = useReceiverSession();
   const [uniqueId, setUniqueId] = useState("");
   const [inputError, setInputError] = useState("");
-
-  const [isTransferCompleteVisible, setIsTransferCompleteVisible] =
-    useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isToastDismissed, setIsToastDismissed] = useState(false);
   const transferSpeed = useTransferSpeed(sizeReceived, transferStatus);
-
-  useEffect(() => {
-    if (!isConnected) {
-      return;
-    }
-
-    const showTimeout = window.setTimeout(() => {
-      setIsLoading(false);
-    }, 0);
-
-    return () => {
-      window.clearTimeout(showTimeout);
-    };
-  }, [isConnected]);
-
-  if (
-    isLoading &&
-    (transferError ||
-      peerStatus !== "waiting" ||
-      signalingStatus === "disconnected")
-  ) {
-    setIsLoading(false);
-  }
+  const isConnecting =
+    session !== null && peerStatus === "waiting" && !transferError;
 
   useEffect(() => {
     if (transferStatus !== "completed") {
       return;
     }
 
-    const showTimeout = window.setTimeout(() => {
-      setIsTransferCompleteVisible(true);
-    }, 0);
-    const hideTimeout = window.setTimeout(() => {
-      setIsTransferCompleteVisible(false);
+    const dismissTimeout = window.setTimeout(() => {
+      setIsToastDismissed(true);
     }, 2000);
 
     return () => {
-      window.clearTimeout(showTimeout);
-      window.clearTimeout(hideTimeout);
+      window.clearTimeout(dismissTimeout);
+      setIsToastDismissed(false);
     };
   }, [transferStatus]);
 
@@ -175,8 +151,6 @@ export default function Receive() {
     }
 
     setInputError("");
-    setIsLoading(true);
-
     posthog.capture("receive_attempted", {
       room_id: uniqueId,
     });
@@ -195,11 +169,7 @@ export default function Receive() {
   );
   const totalSize = metadata?.size ?? 0;
   const canPickDirectFile = session?.supportsDirectFileWrite() ?? false;
-  const canStartTransfer =
-    Boolean(metadata) &&
-    Boolean(session) &&
-    (transferStatus === "awaiting-save" ||
-      (transferStatus === "failed" && sizeReceived === 0 && writeMode == null));
+  const canStartTransfer = transferStatus === "awaiting-save";
   const showProgress =
     transferStatus === "streaming-direct-write" ||
     transferStatus === "fallback-buffering" ||
@@ -249,7 +219,7 @@ export default function Receive() {
           placeholder="Share Code"
         />
         <button type="submit">
-          {isLoading ? (
+          {isConnecting ? (
             <Loader height={20} width={20} />
           ) : (
             <FontAwesomeIcon
@@ -316,6 +286,10 @@ export default function Receive() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {transferError && !metadata && (
+        <p className="max-w-xl px-6 text-red-400">{transferError}</p>
+      )}
 
       <AnimatePresence>
         {metadata && (
@@ -418,7 +392,7 @@ export default function Receive() {
       <GitHubLink />
 
       <ToastNotification
-        isModalVisible={isTransferCompleteVisible}
+        isModalVisible={transferStatus === "completed" && !isToastDismissed}
         text="Transfer Complete"
       />
     </div>

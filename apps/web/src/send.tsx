@@ -150,7 +150,7 @@ export default function Send() {
       file_type: file.type,
       file_size_bytes: file.size,
     });
-    void session.sendFile(file);
+    session.sendFile(file);
   };
 
   const copyUniqueId = async () => {
@@ -172,6 +172,11 @@ export default function Send() {
     connectionStage
   );
   const totalSize = transferSize || file?.size || 0;
+  const isTransferActive =
+    transferStatus === "streaming-direct-write" ||
+    transferStatus === "fallback-buffering" ||
+    transferStatus === "finalizing-write";
+  const canSend = isConnected && file !== null && !isTransferActive;
   const showProgress = transferStatus !== "idle";
   const showSpeed =
     transferStatus === "streaming-direct-write" ||
@@ -260,8 +265,8 @@ export default function Send() {
 
       <div className="flex w-screen items-center justify-center pt-10">
         <motion.button
-          disabled={!isConnected || !file}
-          {...(isConnected && file ? { whileHover: { scale: 1.2 } } : {})}
+          disabled={!canSend}
+          {...(canSend ? { whileHover: { scale: 1.2 } } : {})}
           className="rounded-2xl bg-blue-500 p-2 px-10 transition-colors disabled:bg-blue-800 disabled:text-gray-400"
           onClick={handleSend}
         >

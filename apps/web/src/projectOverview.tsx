@@ -5,23 +5,23 @@ import GitHubLink from "./components/githublink";
 const sections = [
   {
     title: "1. Signaling",
-    text: "The backend server creates a short room code, uses WebSockets to relay offers, answers, ICE candidates, metadata, and progress events between two browsers, and provides Cloudflare-backed STUN and TURN servers for WebRTC connectivity.",
+    text: "The backend server creates a short room code, uses WebSockets to relay offers, answers, and ICE candidates between two browsers, and provides Cloudflare-backed STUN and TURN servers for WebRTC connectivity.",
   },
   {
     title: "2. Sender setup",
-    text: "The sender page requests a code from `/random`, joins that room, opens 12 peer connections, and creates multiple data channels so the transfer can run in parallel.",
+    text: "The sender page requests a code from `/random` and joins that room. Once a receiver arrives, it opens 12 peer connections and creates multiple data channels so the transfer can run in parallel.",
   },
   {
     title: "3. Receiver setup",
-    text: "The receiver enters the same code, joins the room, accepts the WebRTC offers, returns answers, and prepares an indexed chunk list for reconstruction.",
+    text: "The receiver enters the same code, joins the room, accepts the WebRTC offers, and returns answers. From then on, the two browsers talk to each other directly.",
   },
   {
     title: "4. File transfer",
-    text: "The sender reads the file in 128 KB chunks, sends metadata first, then distributes encoded chunks across WebRTC data channels instead of sending the file through the server.",
+    text: "The sender announces the name and size of the file first. Once the receiver has chosen where to save it, the sender reads the file in 128 KB chunks and distributes them across WebRTC data channels instead of sending the file through the server.",
   },
   {
     title: "5. Progress + finish",
-    text: "The receiver stores each chunk by index, reports progress back through the signaling WebSocket, and once the completion marker arrives it rebuilds the Blob and triggers the download locally.",
+    text: "The receiver puts the chunks back in order, saves them, and confirms each one to the sender. Chunks that were on their way when a connection broke are sent again, so a transfer picks up where it left off.",
   },
   {
     title: "6. Core idea",

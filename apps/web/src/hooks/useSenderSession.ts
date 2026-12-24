@@ -1,84 +1,76 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createTransferStoreAdapter } from "../utils/transport/storeAdapter";
 import SenderSession from "../utils/transport/senderSession";
 
 const MAX_SERVER_RETRIES = 5;
+const RETRY_BASE_DELAY_MS = 1000;
+
+interface OpenRoom {
+  session: SenderSession;
+  roomId: string;
+}
 
 export function useSenderSession() {
-  const [session, setSession] = useState<SenderSession | null>(() => new SenderSession(createTransferStoreAdapter()));
-  const [roomId, setRoomId] = useState("");
+  const [openRoom, setOpenRoom] = useState<OpenRoom | null>(null);
   const [initError, setInitError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(1);
 
   useEffect(() => {
-    if (!session) return;
-
-    let cancelled = false;
+    // Every run of the effect needs its own session, since cleaning up
+    // disposes it for good.
+    const session = new SenderSession(createTransferStoreAdapter());
+    let isCancelled = false;
+    let retries = 0;
     let retryTimeout: number | null = null;
-    let attempt = 0;
-    let lastErrorMessage: string | null = null;
-
-    const scheduleRetry = () => {
-      if (attempt >= MAX_SERVER_RETRIES) {
-        setInitError(
-          lastErrorMessage ||
-            "Unable to reach the signaling server. Check that the backend is running and try again."
-        );
-        return;
-      }
-
-      attempt += 1;
-      retryTimeout = window.setTimeout(() => {
-        void initialize();
-      }, Math.min(1000 * attempt, 5000));
-    };
 
     const initialize = async () => {
       try {
-        const result = await session.init();
-        if (!cancelled) {
-          setRoomId(result.roomId);
-          setInitError(null);
+        const { roomId } = await session.init();
+        if (!isCancelled) {
+          setOpenRoom({ session, roomId });
         }
       } catch (error) {
-        if (cancelled) {
+        if (isCancelled) {
           return;
         }
 
-        const message =
-          error instanceof Error ? error.message : "Unknown sender initialization error.";
-        lastErrorMessage = message;
-        const isServerReachabilityError =
-          message.includes("signaling server") ||
-          message.includes("room id");
-
-        if (isServerReachabilityError) {
-          scheduleRetry();
+        if (retries === MAX_SERVER_RETRIES) {
+          setInitError(
+            error instanceof Error
+              ? error.message
+              : "Unable to reach the signaling server."
+          );
           return;
         }
 
-        setInitError(message);
+        retries += 1;
+        retryTimeout = window.setTimeout(() => {
+          void initialize();
+        }, RETRY_BASE_DELAY_MS * retries);
       }
     };
 
     void initialize();
 
     return () => {
-      cancelled = true;
-      if (retryTimeout != null) {
+      isCancelled = true;
+      if (retryTimeout !== null) {
         window.clearTimeout(retryTimeout);
       }
       session.dispose();
     };
-  }, [session]);
+  }, [attempt]);
+
+  const retry = useCallback(() => {
+    setOpenRoom(null);
+    setInitError(null);
+    setAttempt((previousAttempt) => previousAttempt + 1);
+  }, []);
 
   return {
-    session,
-    roomId,
+    session: openRoom?.session ?? null,
+    roomId: openRoom?.roomId ?? "",
     initError,
-    retry: () => {
-      setRoomId("");
-      setInitError(null);
-      setSession(new SenderSession(createTransferStoreAdapter()));
-    },
+    retry,
   };
 }

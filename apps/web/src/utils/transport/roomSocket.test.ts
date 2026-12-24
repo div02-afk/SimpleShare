@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RoomSocket } from "./roomSocket";
 
 class FakeWebSocket {
-  readyState: number = WebSocket.CONNECTING;
-
   onopen: (() => void) | null = null;
 
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -12,19 +10,9 @@ class FakeWebSocket {
 
   send = vi.fn();
 
-  close = vi.fn(() => this.fail());
+  close = vi.fn();
 
   constructor(readonly url: string) {}
-
-  open() {
-    this.readyState = WebSocket.OPEN;
-    this.onopen?.();
-  }
-
-  fail() {
-    this.readyState = WebSocket.CLOSED;
-    this.onclose?.();
-  }
 }
 
 function setup(serverAddress = "https://signalling.test") {
@@ -34,8 +22,12 @@ function setup(serverAddress = "https://signalling.test") {
     webSockets.push(webSocket);
     return webSocket as unknown as WebSocket;
   });
+  const onConnect = vi.fn();
+  const onDisconnect = vi.fn();
+  socket.on("connect", onConnect);
+  socket.on("disconnect", onDisconnect);
 
-  return { socket, webSockets };
+  return { socket, webSockets, onConnect, onDisconnect };
 }
 
 describe("RoomSocket", () => {
@@ -50,36 +42,15 @@ describe("RoomSocket", () => {
   it("connects to the room over the matching WebSocket protocol", () => {
     const secure = setup();
     secure.socket.join({ room: "ab12", role: "sender" });
-    expect(secure.webSockets[0]?.url).toBe(
-      "wss://signalling.test/rooms/ab12?role=sender"
+    expect(secure.webSockets[0]?.url).toMatch(
+      /^wss:\/\/signalling\.test\/rooms\/ab12\?role=sender&peer=[0-9a-f]{32}$/
     );
 
     const local = setup("http://localhost:3000");
     local.socket.join({ room: "ab12", role: "receiver" });
-    expect(local.webSockets[0]?.url).toBe(
-      "ws://localhost:3000/rooms/ab12?role=receiver"
+    expect(local.webSockets[0]?.url).toMatch(
+      /^ws:\/\/localhost:3000\/rooms\/ab12\?role=receiver&peer=/
     );
-  });
-
-  it("retries the first connection and then delivers held events in order", () => {
-    const { socket, webSockets } = setup();
-    const onConnect = vi.fn();
-    const onDisconnect = vi.fn();
-    socket.on("connect", onConnect);
-    socket.on("disconnect", onDisconnect);
-    socket.join({ room: "ab12", role: "sender" });
-    socket.emit("receiver-finalizing", { room: "ab12" });
-    socket.emit("transfer-complete", { room: "ab12" });
-
-    webSockets[0]?.fail();
-    vi.advanceTimersByTime(1000);
-    webSockets[1]?.open();
-
-    expect(onDisconnect).not.toHaveBeenCalled();
-    expect(onConnect).toHaveBeenCalledTimes(1);
-    expect(
-      webSockets[1]?.send.mock.calls.map(([message]) => JSON.parse(message).event)
-    ).toEqual(["receiver-finalizing", "transfer-complete"]);
   });
 
   it("dispatches server events and heartbeat replies", () => {
@@ -89,50 +60,76 @@ describe("RoomSocket", () => {
     socket.on("room-ready", onRoomReady);
     socket.on("pong", onPong);
     socket.join({ room: "ab12", role: "sender" });
-    webSockets[0]?.open();
+    webSockets[0]?.onopen?.();
 
     socket.ping();
     expect(webSockets[0]?.send).toHaveBeenCalledWith("ping");
     webSockets[0]?.onmessage?.({ data: "pong" });
     expect(onPong).toHaveBeenCalledTimes(1);
 
-    const message = JSON.stringify({
-      event: "room-ready",
-      payload: { room: "ab12" },
+    const payload = { room: "ab12", peerId: "peer" };
+    webSockets[0]?.onmessage?.({
+      data: JSON.stringify({ event: "room-ready", payload }),
     });
-    webSockets[0]?.onmessage?.({ data: message });
-    socket.off("room-ready", onRoomReady);
-    webSockets[0]?.onmessage?.({ data: message });
-    expect(onRoomReady).toHaveBeenCalledTimes(1);
-    expect(onRoomReady).toHaveBeenCalledWith({ room: "ab12" });
+    expect(onRoomReady).toHaveBeenCalledWith(payload);
   });
 
-  it("reports a lost connection once and does not reconnect", () => {
-    const { socket, webSockets } = setup();
-    const onDisconnect = vi.fn();
-    socket.on("disconnect", onDisconnect);
+  it("keeps rejoining as the same client until it succeeds", () => {
+    const { socket, webSockets, onConnect, onDisconnect } = setup();
     socket.join({ room: "ab12", role: "sender" });
-    webSockets[0]?.open();
-    expect(socket.connected).toBe(true);
+    webSockets[0]?.onclose?.();
+    expect(onDisconnect).not.toHaveBeenCalled();
 
-    webSockets[0]?.fail();
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(1000);
+    webSockets[1]?.onopen?.();
+    expect(onConnect).toHaveBeenCalledTimes(1);
 
-    expect(socket.connected).toBe(false);
+    webSockets[1]?.onclose?.();
     expect(onDisconnect).toHaveBeenCalledTimes(1);
-    expect(webSockets).toHaveLength(1);
+    for (let attempt = 2; attempt < 12; attempt += 1) {
+      vi.advanceTimersByTime(5000);
+      expect(webSockets).toHaveLength(attempt + 1);
+      webSockets[attempt]?.onclose?.();
+    }
+
+    expect(new Set(webSockets.map(({ url }) => url)).size).toBe(1);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
   });
 
-  it("stays silent and stops retrying after disconnect()", () => {
+  it("does not deliver events once they are outdated", () => {
     const { socket, webSockets } = setup();
-    const onDisconnect = vi.fn();
-    socket.on("disconnect", onDisconnect);
     socket.join({ room: "ab12", role: "sender" });
-    webSockets[0]?.fail();
+    socket.emit("ice-candidate", { meshId: 1, connectionId: 0, candidate: {} });
+    webSockets[0]?.onopen?.();
+    expect(webSockets[0]?.send).not.toHaveBeenCalled();
+  });
+
+  it("replaces a connection on request", () => {
+    const { socket, webSockets, onDisconnect } = setup();
+    const onPong = vi.fn();
+    socket.on("pong", onPong);
+    socket.join({ room: "ab12", role: "receiver" });
+    webSockets[0]?.onopen?.();
+
+    socket.reconnect(3000);
+    expect(webSockets[0]?.close).toHaveBeenCalledWith(4000);
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+
+    webSockets[0]?.onmessage?.({ data: "pong" });
+    webSockets[0]?.onclose?.();
+    expect(onPong).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2999);
+    expect(webSockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(webSockets).toHaveLength(2);
+  });
+
+  it("stays away after disconnect()", () => {
+    const { socket, webSockets } = setup();
+    socket.join({ room: "ab12", role: "sender" });
+    webSockets[0]?.onclose?.();
     socket.disconnect();
     vi.advanceTimersByTime(60_000);
-
     expect(webSockets).toHaveLength(1);
-    expect(onDisconnect).not.toHaveBeenCalled();
   });
 });
