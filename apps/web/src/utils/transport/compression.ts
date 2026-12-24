@@ -1,4 +1,4 @@
-import { deflate, inflate } from "fflate";
+import { deflateSync, inflateSync } from "fflate";
 import type { CompressionMode } from "../../types/transfer";
 
 const COMPRESSED_EXTENSIONS = new Set([
@@ -70,8 +70,8 @@ const DEFAULT_DEFLATE_LEVEL = 1;
 
 export interface CompressionAdapter {
   isSupported(): boolean;
-  deflate(chunk: Uint8Array): Promise<Uint8Array>;
-  inflate(chunk: Uint8Array, originalByteLength: number): Promise<Uint8Array>;
+  deflate(chunk: Uint8Array): Uint8Array;
+  inflate(chunk: Uint8Array, originalByteLength: number): Uint8Array;
 }
 
 export interface CompressionProbeState {
@@ -95,40 +95,29 @@ export function createCompressionProbeState(): CompressionProbeState {
   };
 }
 
+/**
+ * Runs on the main thread, where a chunk takes around 2 ms. The asynchronous
+ * functions of fflate start a new worker for each call, which takes far longer
+ * than the work itself.
+ */
 export class FflateCompressionAdapter implements CompressionAdapter {
   isSupported(): boolean {
     return typeof Uint8Array !== "undefined";
   }
 
-  deflate(chunk: Uint8Array): Promise<Uint8Array> {
-    return new Promise((resolve, reject) => {
-      deflate(chunk, { level: DEFAULT_DEFLATE_LEVEL }, (error, output) => {
-        if (error) {
-          reject(new Error(error.message || "Unable to compress the transfer chunk."));
-          return;
-        }
-
-        resolve(output);
-      });
-    });
+  deflate(chunk: Uint8Array): Uint8Array {
+    return deflateSync(chunk, { level: DEFAULT_DEFLATE_LEVEL });
   }
 
-  inflate(chunk: Uint8Array, originalByteLength: number): Promise<Uint8Array> {
-    return new Promise((resolve, reject) => {
-      inflate(chunk, { size: originalByteLength }, (error, output) => {
-        if (error) {
-          reject(new Error(error.message || "Unable to decompress the transfer chunk."));
-          return;
-        }
-
-        if (output.byteLength !== originalByteLength) {
-          reject(new Error("Inflated chunk length did not match the expected size."));
-          return;
-        }
-
-        resolve(output);
-      });
+  inflate(chunk: Uint8Array, originalByteLength: number): Uint8Array {
+    const output = inflateSync(chunk, {
+      out: new Uint8Array(originalByteLength),
     });
+    if (output.byteLength !== originalByteLength) {
+      throw new Error("Inflated chunk length did not match the expected size.");
+    }
+
+    return output;
   }
 }
 

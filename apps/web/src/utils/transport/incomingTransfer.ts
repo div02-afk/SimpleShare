@@ -1,5 +1,6 @@
 import type { TransferMetadata } from "../../types/transfer";
 import type { CompressionAdapter } from "./compression";
+import { SAVED_CHUNKS_REPORT_INTERVAL } from "./config";
 import type { DataFrame, TransferWriter } from "./types";
 
 interface IncomingTransferOptions {
@@ -9,20 +10,16 @@ interface IncomingTransferOptions {
   writer: TransferWriter;
   compressionAdapter: CompressionAdapter;
   onProgress: (receivedBytes: number, writtenBytes: number) => void;
+  /** Called every now and then with the number of chunks saved so far. */
+  onSaved: (savedChunks: number) => void;
   onFinalizing: () => void;
   onCompleted: () => void;
   onFailed: (error: Error) => void;
 }
 
-interface PendingChunk {
-  /** Null until it is decompressed. */
-  data: Uint8Array | null;
-  acknowledge: () => void;
-}
-
 /** Puts the chunks of an accepted file back in order and saves them. */
 export class IncomingTransfer {
-  private readonly pendingChunks = new Map<number, PendingChunk>();
+  private readonly pendingChunks = new Map<number, Uint8Array>();
 
   private nextIndex = 0;
 
@@ -49,7 +46,7 @@ export class IncomingTransfer {
     void this.run(() => this.writePendingChunks());
   }
 
-  /** @param acknowledge called once the chunk is saved */
+  /** @param acknowledge called unless the chunk is refused */
   receive(frame: DataFrame, acknowledge: () => void): void {
     void this.run(() => this.handleChunk(frame, acknowledge));
   }
@@ -90,30 +87,21 @@ export class IncomingTransfer {
       throw new Error("Received a chunk that does not belong to the file.");
     }
 
-    if (index < this.nextIndex) {
-      // It was sent again because the acknowledgement did not arrive.
+    if (index < this.nextIndex || this.pendingChunks.has(index)) {
+      // It was sent again because this took too long or got lost before.
       acknowledge();
       return;
     }
 
-    const duplicate = this.pendingChunks.get(index);
-    if (duplicate) {
-      duplicate.acknowledge = acknowledge;
-      return;
-    }
-
-    const chunk: PendingChunk = { data: null, acknowledge };
-    this.pendingChunks.set(index, chunk);
-    this.receivedBytes += originalByteLength;
-    this.reportProgress();
-
-    chunk.data =
+    this.pendingChunks.set(
+      index,
       encoding === "raw"
         ? payload
-        : await this.options.compressionAdapter.inflate(
-            payload,
-            originalByteLength
-          );
+        : this.options.compressionAdapter.inflate(payload, originalByteLength)
+    );
+    acknowledge();
+    this.receivedBytes += originalByteLength;
+    this.reportProgress();
     await this.writePendingChunks();
   }
 
@@ -127,20 +115,22 @@ export class IncomingTransfer {
 
     for (;;) {
       const chunk = this.pendingChunks.get(this.nextIndex);
-      if (this.isStopped || !chunk?.data) {
+      if (this.isStopped || !chunk) {
         break;
       }
 
-      await writer.writeChunk(chunk.data);
+      await writer.writeChunk(chunk);
       if (this.isStopped) {
         return;
       }
 
       this.pendingChunks.delete(this.nextIndex);
       this.nextIndex += 1;
-      this.writtenBytes += chunk.data.byteLength;
-      chunk.acknowledge();
+      this.writtenBytes += chunk.byteLength;
       this.reportProgress();
+      if (this.nextIndex % SAVED_CHUNKS_REPORT_INTERVAL === 0) {
+        this.options.onSaved(this.nextIndex);
+      }
     }
 
     if (!this.isStopped && this.nextIndex === metadata.totalChunks) {

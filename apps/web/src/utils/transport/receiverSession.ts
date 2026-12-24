@@ -227,6 +227,20 @@ export class ReceiverSession {
   ): void {
     const { transferId, metadata } = offered;
     const { writeMode } = writer;
+    const accept = (savedChunks: number) => {
+      this.announce({
+        type: "file-accept",
+        transferId,
+        writeMode,
+        compressionMode: resolveCompressionMode(
+          metadata.compressionMode,
+          this.compressionAdapter.isSupported()
+            ? DEFAULT_COMPRESSION_MODE
+            : "none"
+        ),
+        savedChunks,
+      });
+    };
 
     offered.transfer = new IncomingTransfer({
       metadata,
@@ -236,6 +250,7 @@ export class ReceiverSession {
       onProgress: (sizeReceived, bytesWritten) => {
         this.store.update({ sizeReceived, bytesWritten });
       },
+      onSaved: accept,
       onFinalizing: () => {
         this.store.update({ transferStatus: "finalizing-write" });
       },
@@ -264,15 +279,7 @@ export class ReceiverSession {
           ? "fallback-buffering"
           : "streaming-direct-write",
     });
-    this.announce({
-      type: "file-accept",
-      transferId,
-      writeMode,
-      compressionMode: resolveCompressionMode(
-        metadata.compressionMode,
-        this.compressionAdapter.isSupported() ? DEFAULT_COMPRESSION_MODE : "none"
-      ),
-    });
+    accept(0);
     offered.transfer.start();
   }
 

@@ -99,6 +99,8 @@ export type TransferMessage =
       transferId: number;
       writeMode: WriteMode;
       compressionMode: CompressionMode;
+      /** Repeated with a higher number as the transfer goes on. */
+      savedChunks: number;
     }
   | { type: "chunk-ack"; transferId: number; index: number }
   | { type: "file-complete"; transferId: number }
@@ -149,9 +151,12 @@ export interface PeerMeshLike {
     connectionId: number,
     candidate: RTCIceCandidateInit
   ): Promise<void>;
-  /** The next channel with room for a chunk, or null if there is none. */
-  pickChannel(): RTCDataChannel | null;
-  /** A channel for control messages, which stay in order while it lasts. */
+  /**
+   * The channel to send a chunk on next, or null if none has room.
+   * @param maxConnections how many of the working connections to use
+   */
+  pickChannel(maxConnections: number): RTCDataChannel | null;
+  /** The channel that is likely to deliver a control message the fastest. */
   getControlChannel(): RTCDataChannel | null;
   dispose(): void;
 }
@@ -187,7 +192,8 @@ export interface PeerLinkLike {
   openRoom(): Promise<string>;
   /** Joins an existing room as the receiver. */
   joinRoom(room: string): Promise<void>;
-  pickChannel(): RTCDataChannel | null;
+  /** See PeerMeshLike. */
+  pickChannel(maxConnections: number): RTCDataChannel | null;
   /** Sends a control message if the link is open, and drops it otherwise. */
   send(message: TransferMessage): void;
   dispose(): void;

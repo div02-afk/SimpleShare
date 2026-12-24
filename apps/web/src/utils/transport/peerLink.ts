@@ -135,8 +135,8 @@ export class PeerLink implements PeerLinkLike {
     }
   }
 
-  pickChannel(): RTCDataChannel | null {
-    return this.mesh?.pickChannel() ?? null;
+  pickChannel(maxConnections: number): RTCDataChannel | null {
+    return this.mesh?.pickChannel(maxConnections) ?? null;
   }
 
   send(message: TransferMessage): void {

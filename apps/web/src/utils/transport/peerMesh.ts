@@ -4,7 +4,6 @@ import type { PeerMeshConfig, PeerMeshHandlers, PeerMeshLike } from "./types";
 interface MeshConnection {
   peerConnection: RTCPeerConnection;
   channels: RTCDataChannel[];
-  nextChannelIndex: number;
   /** It had an open channel, so having none now means it broke. */
   hasOpened: boolean;
   /** It cannot recover. */
@@ -21,7 +20,7 @@ export class PeerMesh implements PeerMeshLike {
 
   private readonly connections: MeshConnection[];
 
-  private nextConnectionIndex = 0;
+  private lastPickedChannel: RTCDataChannel | null = null;
 
   private hasEverConnected = false;
 
@@ -40,7 +39,6 @@ export class PeerMesh implements PeerMeshLike {
     this.connections = Array.from({ length: this.connectionCount }, () => ({
       peerConnection: createPeerConnection(rtcConfiguration),
       channels: [],
-      nextChannelIndex: 0,
       hasOpened: false,
       hasFailed: false,
     }));
@@ -85,40 +83,21 @@ export class PeerMesh implements PeerMeshLike {
     await this.requirePeerConnection(connectionId).addIceCandidate(candidate);
   }
 
-  pickChannel(): RTCDataChannel | null {
-    for (let offset = 0; offset < this.connectionCount; offset += 1) {
-      const connectionId =
-        (this.nextConnectionIndex + offset) % this.connectionCount;
-      const connection = this.connections[connectionId]!;
-      if (!isUsable(connection)) {
-        continue;
-      }
-
-      const { channels } = connection;
-      for (let index = 0; index < channels.length; index += 1) {
-        const channelIndex =
-          (connection.nextChannelIndex + index) % channels.length;
-        const channel = channels[channelIndex]!;
-        if (
-          channel.readyState === "open" &&
-          channel.bufferedAmount <= this.config.dataChannelHighWaterMark
-        ) {
-          connection.nextChannelIndex = (channelIndex + 1) % channels.length;
-          this.nextConnectionIndex = (connectionId + 1) % this.connectionCount;
-          return channel;
-        }
-      }
+  pickChannel(maxConnections: number): RTCDataChannel | null {
+    const channel = this.findLeastBusyChannel(maxConnections);
+    if (
+      !channel ||
+      channel.bufferedAmount > this.config.dataChannelHighWaterMark
+    ) {
+      return null;
     }
 
-    return null;
+    this.lastPickedChannel = channel;
+    return channel;
   }
 
   getControlChannel(): RTCDataChannel | null {
-    return (
-      this.connections
-        .find(isUsable)
-        ?.channels.find((channel) => channel.readyState === "open") ?? null
-    );
+    return this.findLeastBusyChannel();
   }
 
   dispose(): void {
@@ -142,6 +121,28 @@ export class PeerMesh implements PeerMeshLike {
     }
     this.handlers.onChannelsLost(
       this.connections.flatMap(({ channels }) => channels)
+    );
+  }
+
+  /** Takes turns between channels that are equally busy. */
+  private findLeastBusyChannel(
+    maxConnections = this.connectionCount
+  ): RTCDataChannel | null {
+    const channels = this.connections
+      .filter(isUsable)
+      .slice(0, maxConnections)
+      .flatMap((connection) => connection.channels)
+      .filter((channel) => channel.readyState === "open");
+    const start = this.lastPickedChannel
+      ? channels.indexOf(this.lastPickedChannel) + 1
+      : 0;
+
+    return [...channels.slice(start), ...channels.slice(0, start)].reduce<
+      RTCDataChannel | null
+    >(
+      (best, channel) =>
+        !best || channel.bufferedAmount < best.bufferedAmount ? channel : best,
+      null
     );
   }
 

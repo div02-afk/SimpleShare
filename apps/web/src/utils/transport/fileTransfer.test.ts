@@ -3,7 +3,13 @@ import posthog from "posthog-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransferState, TransportRole } from "../../types/transfer";
 import type { CompressionAdapter } from "./compression";
-import { DEFAULT_CHUNK_SIZE, MAX_UNACKNOWLEDGED_CHUNKS } from "./config";
+import {
+  CHUNKS_IN_FLIGHT_PER_CONNECTION,
+  DEFAULT_CHUNK_SIZE,
+  DEFAULT_PEER_CONNECTION_COUNT,
+  MAX_UNSAVED_CHUNKS,
+  MIN_CONNECTIONS_IN_USE,
+} from "./config";
 import {
   decodeFrame,
   decodeMessage,
@@ -27,6 +33,12 @@ type Data = string | ArrayBuffer;
 /** One end of a data channel. */
 class FakeChannel {
   readyState = "open";
+
+  /** Stays open, but whatever is sent on it does not get through. */
+  isStuck = false;
+
+  /** Has no room for more. */
+  isBusy = false;
 
   other!: FakeChannel;
 
@@ -52,7 +64,15 @@ class FakeNetwork {
   /** Decides whether something gets lost on its way. */
   loses: (data: Data, from: TransportRole) => boolean = () => false;
 
+  /** Called right before something is delivered. */
+  onDelivery: (data: Data) => void = () => {};
+
   sentFrames = 0;
+
+  delayMs = 0;
+
+  /** How many connections the sender wanted to use when it last sent. */
+  connectionsInUse = 0;
 
   private nextChannel = 0;
 
@@ -69,8 +89,9 @@ class FakeNetwork {
       isOpen: false,
       openRoom: async () => "ab12",
       joinRoom: async () => {},
-      pickChannel: () => {
-        const channels = openChannels();
+      pickChannel: (maxConnections: number) => {
+        this.connectionsInUse = maxConnections;
+        const channels = openChannels().filter(({ isBusy }) => !isBusy);
         this.nextChannel += 1;
         return (channels[this.nextChannel % channels.length] ??
           null) as RTCDataChannel | null;
@@ -116,6 +137,10 @@ class FakeNetwork {
     if (typeof data !== "string") {
       this.sentFrames += 1;
     }
+    if (from.isStuck) {
+      from.isBusy = true;
+      return;
+    }
     if (this.loses(data, from.role)) {
       return;
     }
@@ -126,6 +151,7 @@ class FakeNetwork {
         return;
       }
 
+      this.onDelivery(data);
       const handlers = this.handlers[to.role];
       if (typeof data === "string") {
         handlers.onMessage(decodeMessage(data)!);
@@ -136,7 +162,7 @@ class FakeNetwork {
           }
         });
       }
-    });
+    }, this.delayMs);
   }
 
   peerGone(reason: PeerGoneReason, ...roles: TransportRole[]) {
@@ -170,8 +196,8 @@ class FakeWriter implements TransferWriter {
 
 const compressionAdapter: CompressionAdapter = {
   isSupported: () => true,
-  deflate: async (chunk) => deflateSync(chunk),
-  inflate: async (chunk) => inflateSync(chunk),
+  deflate: (chunk) => deflateSync(chunk),
+  inflate: (chunk) => inflateSync(chunk),
 };
 
 function createStore() {
@@ -251,7 +277,7 @@ function setup() {
   };
 }
 
-const MANY_CHUNKS = DEFAULT_CHUNK_SIZE * MAX_UNACKNOWLEDGED_CHUNKS * 2 + 5;
+const MANY_CHUNKS = DEFAULT_CHUNK_SIZE * 128 + 5;
 
 const capturedEvents = () =>
   vi.mocked(posthog.capture).mock.calls.map(([event]) => event);
@@ -287,7 +313,7 @@ describe("file transfer", () => {
 
   it("does not get ahead of what the receiver has saved", async () => {
     const context = setup();
-    const file = createFile(MANY_CHUNKS);
+    const file = createFile(DEFAULT_CHUNK_SIZE * (MAX_UNSAVED_CHUNKS + 40));
     await context.offer(file);
     let resumeWriting = () => {};
     context.createWriter.mockImplementationOnce(() => {
@@ -305,8 +331,13 @@ describe("file transfer", () => {
     });
 
     await context.receiverSession.prepareDownload();
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(context.network.sentFrames).toBe(MAX_UNACKNOWLEDGED_CHUNKS);
+    await vi.waitFor(() => {
+      expect(context.sender.sizeReceived).toBe(
+        DEFAULT_CHUNK_SIZE * MAX_UNSAVED_CHUNKS
+      );
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(context.network.sentFrames).toBe(MAX_UNSAVED_CHUNKS);
 
     resumeWriting();
     await context.expectCompleted(file);
@@ -331,19 +362,110 @@ describe("file transfer", () => {
     await context.expectCompleted(file);
   });
 
-  it("recovers from lost acknowledgements without saving anything twice", async () => {
+  it("does not save chunks twice whose acknowledgements got lost", async () => {
     const context = setup();
     const file = createFile(MANY_CHUNKS);
     await context.offer(file);
-    context.network.loses = (data) => String(data).includes("chunk-ack");
+    let lostAcknowledgements = 0;
+    context.network.loses = (data) => {
+      const isLost =
+        lostAcknowledgements < 20 && String(data).includes("chunk-ack");
+      lostAcknowledgements += isLost ? 1 : 0;
+      return isLost;
+    };
     await context.receiverSession.prepareDownload();
-    await vi.waitFor(() => expect(context.writers[0]?.chunks).toHaveLength(64));
-    expect(context.sender.sizeReceived).toBe(0);
+    await vi.waitFor(() => expect(lostAcknowledgements).toBe(20), {
+      interval: 1,
+    });
 
-    context.network.loses = () => false;
     context.network.breakChannels();
     context.network.connect();
     await context.expectCompleted(file);
+  });
+
+  it("limits how much is on its way at a time", async () => {
+    const context = setup();
+    const { network } = context;
+    const file = createFile(MANY_CHUNKS, 1, "image/png");
+    await context.offer(file);
+    network.delayMs = 100;
+    await context.receiverSession.prepareDownload();
+    for (const expectedFrames of [
+      DEFAULT_PEER_CONNECTION_COUNT,
+      DEFAULT_PEER_CONNECTION_COUNT * (1 + CHUNKS_IN_FLIGHT_PER_CONNECTION),
+    ]) {
+      await vi.waitFor(() => expect(network.sentFrames).toBe(expectedFrames));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(network.sentFrames).toBe(expectedFrames);
+    }
+    await context.expectCompleted(file);
+  });
+
+  it("uses fewer connections while the network is slow", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const context = setup();
+    const { network } = context;
+    const file = createFile(DEFAULT_CHUNK_SIZE * 160, 1, "image/png");
+    await context.offer(file);
+    const connectionsAfter: number[] = [];
+    let arrivedChunks = 0;
+    network.onDelivery = (data) => {
+      if (String(data).includes("chunk-ack")) {
+        connectionsAfter[arrivedChunks] = network.connectionsInUse;
+        arrivedChunks += 1;
+        const isFast = arrivedChunks > 40 && arrivedChunks <= 90;
+        vi.advanceTimersByTime(isFast ? 1 : 500);
+      }
+    };
+    await context.receiverSession.prepareDownload();
+    await context.expectCompleted(file);
+
+    expect([0, 40, 90, 159].map((count) => connectionsAfter[count])).toEqual([
+      DEFAULT_PEER_CONNECTION_COUNT,
+      MIN_CONNECTIONS_IN_USE,
+      DEFAULT_PEER_CONNECTION_COUNT,
+      MIN_CONNECTIONS_IN_USE,
+    ]);
+  });
+
+  it.each([
+    ["image/png", DEFAULT_PEER_CONNECTION_COUNT],
+    ["text/plain", MIN_CONNECTIONS_IN_USE],
+  ])(
+    "judges the network by what is left after compressing %s",
+    async (type, expectedConnections) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const context = setup();
+      const { network } = context;
+      const file = createFile(MANY_CHUNKS, 1, type);
+      await context.offer(file);
+      network.onDelivery = (data) => {
+        vi.advanceTimersByTime(String(data).includes("chunk-ack") ? 100 : 0);
+      };
+      await context.receiverSession.prepareDownload();
+      await context.expectCompleted(file);
+      expect(network.connectionsInUse).toBe(expectedConnections);
+    }
+  );
+
+  it("sends chunks again over other channels when one gets stuck", async () => {
+    const context = setup();
+    const file = createFile(MANY_CHUNKS);
+    await context.offer(file);
+    context.network.channels[0]!.isStuck = true;
+    await context.receiverSession.prepareDownload();
+    await context.expectCompleted(file);
+    expect(context.network.sentFrames).toBe(129 + 1);
+  });
+
+  it("does not mistake a slow network for a stuck channel", async () => {
+    const context = setup();
+    const file = createFile(DEFAULT_CHUNK_SIZE * 60);
+    await context.offer(file);
+    context.network.delayMs = 450;
+    await context.receiverSession.prepareDownload();
+    await context.expectCompleted(file);
+    expect(context.network.sentFrames).toBe(60);
   });
 
   it("carries on after losing the connection again and again", async () => {

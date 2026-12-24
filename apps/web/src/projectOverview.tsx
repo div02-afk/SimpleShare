@@ -9,7 +9,7 @@ const sections = [
   },
   {
     title: "2. Sender setup",
-    text: "The sender page requests a code from `/random` and joins that room. Once a receiver arrives, it opens 12 peer connections and creates multiple data channels so the transfer can run in parallel.",
+    text: "The sender page requests a code from `/random` and joins that room. Once a receiver arrives, it opens 24 peer connections, each with its own data channel, so the transfer can run in parallel.",
   },
   {
     title: "3. Receiver setup",
@@ -17,11 +17,11 @@ const sections = [
   },
   {
     title: "4. File transfer",
-    text: "The sender announces the name and size of the file first. Once the receiver has chosen where to save it, the sender reads the file in 128 KB chunks and distributes them across WebRTC data channels instead of sending the file through the server.",
+    text: "The sender announces the name and size of the file first. Once the receiver has chosen where to save it, the sender reads the file in 128 KB chunks and gives each one to the least busy data channel, instead of sending the file through the server. On a slow network, it uses fewer of the connections, so that they do not get in each other's way.",
   },
   {
     title: "5. Progress + finish",
-    text: "The receiver puts the chunks back in order, saves them, and confirms each one to the sender. Chunks that were on their way when a connection broke are sent again, so a transfer picks up where it left off.",
+    text: "The receiver puts the chunks back in order, saves them, and confirms each one to the sender. Chunks that take unusually long, or were on their way when a connection broke, are sent again over another one, so a transfer picks up where it left off.",
   },
   {
     title: "6. Core idea",

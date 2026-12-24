@@ -106,22 +106,41 @@ describe("PeerMesh", () => {
     ]);
   });
 
-  it("takes turns between all channels that have room", () => {
+  it("picks the channel with the least to do, or takes turns", () => {
     const { mesh, peerConnections } = setup();
-    expect(mesh.pickChannel()).toBeNull();
+    expect(mesh.pickChannel(2)).toBeNull();
 
     peerConnections.forEach((peerConnection) => peerConnection.connect());
     const channels = peerConnections.flatMap((connection) => connection.channels);
-    const picked = Array.from({ length: 4 }, () => mesh.pickChannel());
+    const picked = Array.from({ length: 4 }, () => mesh.pickChannel(2));
     expect(new Set(picked)).toEqual(new Set(channels));
 
     channels.forEach((channel) => {
       channel.bufferedAmount = HIGH_WATER_MARK + 1;
     });
-    expect(mesh.pickChannel()).toBeNull();
+    expect(mesh.pickChannel(2)).toBeNull();
 
-    channels[2]!.bufferedAmount = 0;
-    expect(mesh.pickChannel()).toBe(channels[2]);
+    channels[1]!.bufferedAmount = 200;
+    channels[2]!.bufferedAmount = 100;
+    channels[3]!.bufferedAmount = 200;
+    expect(mesh.pickChannel(2)).toBe(channels[2]);
+    expect(mesh.pickChannel(2)).toBe(channels[2]);
+  });
+
+  it("uses no more connections than it is told to", () => {
+    const { mesh, peerConnections } = setup({ connections: 3, channels: 1 });
+    peerConnections.forEach((peerConnection) => peerConnection.connect());
+    const [first, second, third] = peerConnections.map(
+      ({ channels }) => channels[0]
+    );
+    const pickTwice = () => new Set([mesh.pickChannel(2), mesh.pickChannel(2)]);
+    expect(pickTwice()).toEqual(new Set([first, second]));
+
+    peerConnections[0]?.setState("disconnected");
+    expect(pickTwice()).toEqual(new Set([second, third]));
+
+    second!.bufferedAmount = HIGH_WATER_MARK + 1;
+    expect(mesh.pickChannel(1)).toBeNull();
   });
 
   it("stops using a broken connection and names its channels", () => {
@@ -131,8 +150,8 @@ describe("PeerMesh", () => {
 
     first?.setState("disconnected");
     expect(handlers.onChannelsLost).toHaveBeenLastCalledWith(first?.channels);
-    expect(second?.channels).toContain(mesh.pickChannel());
-    expect(second?.channels).toContain(mesh.pickChannel());
+    expect(second?.channels).toContain(mesh.pickChannel(2));
+    expect(second?.channels).toContain(mesh.pickChannel(2));
     expect(second?.channels).toContain(mesh.getControlChannel());
     expect(first?.close).not.toHaveBeenCalled();
 
@@ -143,7 +162,8 @@ describe("PeerMesh", () => {
     expect(handlers.onChannelsLost).toHaveBeenLastCalledWith([
       second?.channels[0],
     ]);
-    expect(mesh.pickChannel()).toBe(second?.channels[1]);
+    expect(mesh.pickChannel(2)).toBe(second?.channels[1]);
+    expect(mesh.getControlChannel()).toBe(second?.channels[1]);
   });
 
   it("says when there may be room again", () => {

@@ -157,6 +157,8 @@ export class SenderSession {
     switch (message.type) {
       case "file-accept":
         this.startTransfer(offered, message.writeMode, message.compressionMode);
+        // Receivers opened before this was added do not report it.
+        offered.transfer?.handleSaved(message.savedChunks ?? Infinity);
         break;
 
       case "chunk-ack":
@@ -207,7 +209,7 @@ export class SenderSession {
       metadata,
       compressionMode,
       compressionAdapter: this.compressionAdapter,
-      pickChannel: () => this.link.pickChannel(),
+      pickChannel: (maxConnections) => this.link.pickChannel(maxConnections),
       onProgress: (sizeReceived) => {
         this.store.update({ sizeReceived });
         if (sizeReceived === metadata.size) {
