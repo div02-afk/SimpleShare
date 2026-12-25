@@ -1,5 +1,5 @@
-import posthog from "posthog-js";
 import type { TransferMetadata } from "../../types/transfer";
+import { capture } from "../analytics";
 import {
   DEFAULT_COMPRESSION_MODE,
   FflateCompressionAdapter,
@@ -258,7 +258,7 @@ export class ReceiverSession {
         this.endTransfer();
         this.store.update({ transferStatus: "completed" });
         this.announce({ type: "file-complete", transferId });
-        posthog.capture("transfer_success", {
+        capture("transfer_success", {
           room_id: this.roomId,
           role: "receiver",
           data_transferred_bytes: metadata.size,
@@ -300,7 +300,7 @@ export class ReceiverSession {
   private fail(errorMessage: string): void {
     this.endTransfer();
     this.store.update({ transferStatus: "failed", error: errorMessage });
-    posthog.capture("transfer_failure", {
+    capture("transfer_failure", {
       room_id: this.roomId,
       role: "receiver",
       error_message: errorMessage,

@@ -1,11 +1,10 @@
-import { LinearProgress } from "@mui/material";
 import { AnimatePresence, motion } from "framer-motion";
 import { useState } from "react";
 import Dropzone from "react-dropzone";
 import { Link } from "react-router-dom";
-import posthog from "posthog-js";
 import GitHubLink from "./components/githublink";
 import Loader from "./components/loader";
+import ProgressBar from "./components/progressBar";
 import ToastNotification from "./components/toastNoti";
 import { useSenderSession } from "./hooks/useSenderSession";
 import { useTransferSpeed } from "./hooks/useTransferSpeed";
@@ -15,6 +14,7 @@ import type {
   PeerStatus,
   SignalingStatus,
 } from "./types/transfer";
+import { capture } from "./utils/analytics";
 import dataFormatHandler, {
   transferRateFormatHandler,
 } from "./utils/dataFormatHandler";
@@ -145,7 +145,7 @@ export default function Send() {
       return;
     }
 
-    posthog.capture("send_attempted", {
+    capture("send_attempted", {
       room_id: roomId,
       file_type: file.type,
       file_size_bytes: file.size,
@@ -282,8 +282,7 @@ export default function Send() {
             exit={{ opacity: 0, height: 0, marginTop: 0 }}
             className="m-auto w-3/5 overflow-hidden"
           >
-            <LinearProgress
-              variant="determinate"
+            <ProgressBar
               value={totalSize ? Math.min((100 * sizeReceived) / totalSize, 100) : 0}
             />
             <p className="mt-4 text-center text-gray-300">

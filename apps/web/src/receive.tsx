@@ -1,13 +1,12 @@
 import { faCircleCheck, faCirclePlus } from "@fortawesome/free-solid-svg-icons";
 import type { IconProp } from "@fortawesome/fontawesome-svg-core";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { LinearProgress } from "@mui/material";
 import { AnimatePresence, motion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import posthog from "posthog-js";
 import GitHubLink from "./components/githublink";
 import Loader from "./components/loader";
+import ProgressBar from "./components/progressBar";
 import ToastNotification from "./components/toastNoti";
 import { useReceiverSession } from "./hooks/useReceiverSession";
 import { useTransferSpeed } from "./hooks/useTransferSpeed";
@@ -17,6 +16,7 @@ import type {
   PeerStatus,
   SignalingStatus,
 } from "./types/transfer";
+import { capture } from "./utils/analytics";
 import dataFormatHandler, {
   transferRateFormatHandler,
 } from "./utils/dataFormatHandler";
@@ -118,7 +118,8 @@ export default function Receive() {
     (state) => state.resolvedFileName
   );
   const { session, connect } = useReceiverSession();
-  const [uniqueId, setUniqueId] = useState("");
+  // Not kept in state: the code can be typed before the page's scripts have run.
+  const codeInput = useRef<HTMLInputElement>(null);
   const [inputError, setInputError] = useState("");
   const [isToastDismissed, setIsToastDismissed] = useState(false);
   const transferSpeed = useTransferSpeed(sizeReceived, transferStatus);
@@ -141,20 +142,21 @@ export default function Receive() {
   }, [transferStatus]);
 
   const handleConnect = async () => {
-    if (uniqueId.length !== 4) {
+    const roomId = codeInput.current?.value.toLowerCase() ?? "";
+    if (roomId.length !== 4) {
       setInputError("Code must be exactly 4 characters");
       return;
     }
-    if (!/^[a-z0-9]{4}$/.test(uniqueId)) {
+    if (!/^[a-z0-9]{4}$/.test(roomId)) {
       setInputError("Code can only contain letters and numbers");
       return;
     }
 
     setInputError("");
-    posthog.capture("receive_attempted", {
-      room_id: uniqueId,
+    capture("receive_attempted", {
+      room_id: roomId,
     });
-    await connect(uniqueId);
+    await connect(roomId);
   };
 
   const transferMessage = getReceiverMessage(
@@ -205,14 +207,10 @@ export default function Receive() {
         }}
       >
         <input
-          className="bg-transparent px-2 text-white outline-none placeholder:text-gray-500"
-          value={uniqueId}
-          onChange={(event) => {
-            const val = event.target.value.toLowerCase();
-            if (val.length <= 4) {
-              setUniqueId(val);
-              if (inputError) setInputError("");
-            }
+          ref={codeInput}
+          className="bg-transparent px-2 lowercase text-white outline-none placeholder:normal-case placeholder:text-gray-500"
+          onChange={() => {
+            setInputError("");
           }}
           type="text"
           maxLength={4}
@@ -380,8 +378,7 @@ export default function Receive() {
               )}
             </AnimatePresence>
             <div className="px-8 pt-6 md:px-32">
-              <LinearProgress
-                variant="determinate"
+              <ProgressBar
                 value={totalSize ? Math.min((100 * progressBytes) / totalSize, 100) : 0}
               />
             </div>

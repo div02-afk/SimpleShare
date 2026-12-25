@@ -1,9 +1,9 @@
-import posthog from "posthog-js";
 import type {
   CompressionMode,
   TransferMetadata,
   WriteMode,
 } from "../../types/transfer";
+import { capture } from "../analytics";
 import {
   DEFAULT_COMPRESSION_MODE,
   FflateCompressionAdapter,
@@ -239,7 +239,7 @@ export class SenderSession {
   private fail(errorMessage: string): void {
     this.endTransfer();
     this.store.update({ transferStatus: "failed", error: errorMessage });
-    posthog.capture("transfer_failure", {
+    capture("transfer_failure", {
       room_id: this.roomId,
       role: "sender",
       error_message: errorMessage,

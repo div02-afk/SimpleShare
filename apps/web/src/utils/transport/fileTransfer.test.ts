@@ -1,7 +1,7 @@
 import { deflateSync, inflateSync } from "fflate";
-import posthog from "posthog-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransferState, TransportRole } from "../../types/transfer";
+import { capture } from "../analytics";
 import type { CompressionAdapter } from "./compression";
 import {
   CHUNKS_IN_FLIGHT_PER_CONNECTION,
@@ -26,7 +26,7 @@ import type {
   TransferWriter,
 } from "./types";
 
-vi.mock("posthog-js", () => ({ default: { capture: vi.fn() } }));
+vi.mock("../analytics", () => ({ capture: vi.fn() }));
 
 type Data = string | ArrayBuffer;
 
@@ -280,11 +280,11 @@ function setup() {
 const MANY_CHUNKS = DEFAULT_CHUNK_SIZE * 128 + 5;
 
 const capturedEvents = () =>
-  vi.mocked(posthog.capture).mock.calls.map(([event]) => event);
+  vi.mocked(capture).mock.calls.map(([event]) => event);
 
 describe("file transfer", () => {
   beforeEach(() => {
-    vi.mocked(posthog.capture).mockClear();
+    vi.mocked(capture).mockClear();
   });
 
   afterEach(() => {

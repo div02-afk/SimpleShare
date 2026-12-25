@@ -31,14 +31,14 @@ const sections = [
 
 export default function ProjectOverview() {
   return (
-    <div className="min-h-screen bg-black px-6 py-8 font-mono text-white">
+    <div className="relative min-h-screen bg-black px-6 pb-20 pt-8 font-mono text-white">
       <div className="mx-auto max-w-4xl">
         <div className="mb-10 flex flex-wrap items-start justify-between gap-4">
           <div>
             <Link to="/" className="text-xl font-semibold">
               SimpleShare
             </Link>
-            <h1 className="mt-4 text-4xl">How the project works</h1>
+            <h1 className="mt-4 text-4xl">How SimpleShare works</h1>
             <p className="mt-4 max-w-3xl text-base text-gray-300">
               SimpleShare uses WebSockets for signaling, WebRTC for the actual
               file transfer, and Cloudflare-provided STUN and TURN servers to
@@ -68,8 +68,8 @@ export default function ProjectOverview() {
           {sections.map((section, index) => (
             <motion.div
               key={section.title}
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
+              initial={{ y: 20 }}
+              animate={{ y: 0 }}
               transition={{ duration: 0.35, delay: index * 0.05 }}
               className="border-b border-white/20 pb-5"
             >
@@ -83,7 +83,7 @@ export default function ProjectOverview() {
 
       </div>
 
-      <GitHubLink />
+      <GitHubLink position="absolute" />
     </div>
   );
 }

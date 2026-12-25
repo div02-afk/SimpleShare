@@ -1,23 +1,24 @@
-import { PostHogProvider } from "posthog-js/react";
-import React from "react";
-import ReactDOM from "react-dom/client";
+import { StrictMode } from "react";
+import { createRoot, hydrateRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import "./index.css";
+import { startAnalytics } from "./utils/analytics";
 
-const posthogKey = import.meta.env.VITE_PUBLIC_POSTHOG_KEY;
-const posthogHost = import.meta.env.VITE_PUBLIC_POSTHOG_HOST;
-
-import type { PostHogConfig } from "posthog-js";
-
-const options: Partial<PostHogConfig> = {
-  ...(posthogHost && { api_host: posthogHost }),
-  defaults: '2026-01-30',
-};
-
-ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <PostHogProvider apiKey={posthogKey || ""} options={options}>
+const root = document.getElementById("root") as HTMLElement;
+const app = (
+  <StrictMode>
+    <BrowserRouter>
       <App />
-    </PostHogProvider>
-  </React.StrictMode>
+    </BrowserRouter>
+  </StrictMode>
 );
+
+// Production pages already contain their HTML, see prerender.ts.
+if (root.hasChildNodes()) {
+  hydrateRoot(root, app);
+} else {
+  createRoot(root).render(app);
+}
+
+window.addEventListener("load", startAnalytics);

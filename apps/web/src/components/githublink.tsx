@@ -3,9 +3,20 @@ import type { IconProp } from "@fortawesome/fontawesome-svg-core";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { motion } from "framer-motion";
 
-export default function GitHubLink() {
+export const REPOSITORY_URL = "https://github.com/div02-afk/SimpleShare";
+
+interface GitHubLinkProps {
+  /** "absolute" scrolls with the page, so that it never covers its text. */
+  position?: "fixed" | "absolute";
+}
+
+export default function GitHubLink({ position = "fixed" }: GitHubLinkProps) {
   return (
-    <motion.div
+    <motion.a
+      href={REPOSITORY_URL}
+      target="_blank"
+      rel="noopener"
+      aria-label="SimpleShare on GitHub"
       whileTap={{ scale: 0.95 }}
       initial={{ opacity: 1, color: "#f1f1f1" }}
       whileHover={{
@@ -13,12 +24,9 @@ export default function GitHubLink() {
         color: "#f1f1f1",
         transition: { duration: 0.3 },
       }}
-      className="fixed bottom-5 left-6 z-10 cursor-pointer"
-      onClick={() => {
-        window.open("https://github.com/div02-afk/p2p-fileshare", "_blank");
-      }}
+      className={`${position} bottom-5 left-6 z-10 cursor-pointer`}
     >
       <FontAwesomeIcon icon={faGithub as unknown as IconProp} size="sm" />
-    </motion.div>
+    </motion.a>
   );
 }
